@@ -123,7 +123,9 @@ for (let offset = 0; offset + 512 <= tar.length;) {
   offset += 512 + Math.ceil(size / 512) * 512;
 }
 if (JSON.parse(await fs.readFile(path.join(pnpmDirectory, 'package.json'), 'utf8')).version !== pnpmVersion) throw new Error('pnpm 版本不匹配。');
-const buildEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:GEMINI_|GOOGLE_|ANTHROPIC_|OPENAI_|ZCODE_|MOONSHOT_|KIMI_|ZHIPU_|GLM_|DEEPSEEK_|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$|NPM_CONFIG_USERCONFIG$|NPM_CONFIG_GLOBALCONFIG$)/iu.test(key)));
+// ZCode runs Expand-Archive in Windows PowerShell 5.1. Let it discover its
+// own modules instead of loading PowerShell 7's incompatible ZIP methods.
+const buildEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:GEMINI_|GOOGLE_|ANTHROPIC_|OPENAI_|ZCODE_|MOONSHOT_|KIMI_|ZHIPU_|GLM_|DEEPSEEK_|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$|NPM_CONFIG_USERCONFIG$|NPM_CONFIG_GLOBALCONFIG$|PSMODULEPATH$)/iu.test(key)));
 Object.assign(buildEnv, { PATH: tools + path.delimiter + (buildEnv.PATH || buildEnv.Path || ''),
   ZCODE_ENV: 'production', NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=8192',
   PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false', npm_config_userconfig: path.join(tools, 'empty.npmrc'), npm_config_globalconfig: path.join(tools, 'empty-global.npmrc'),
