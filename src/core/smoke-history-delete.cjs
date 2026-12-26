@@ -144,11 +144,15 @@ module.exports = async function smokeHistoryDelete({ win, output, dataDir, store
     await ready(latest.id); evidence.cancelPreserved = true;
 
     stage = 'A historical row deletes exactly its transcript and encrypted undo archive';
+    const recentIds = () => js("[...document.querySelectorAll('#workspace-recent-list [data-recent-id]')].map(row => row.dataset.recentId)");
+    assert.deepEqual(await recentIds(), [latest.id, middle.id, older.id]);
     await openMenu(); await key('Down'); await key('End');
     assert.equal(await js('document.activeElement.dataset.deleteSessionId'), older.id, 'Native menu navigation must reach the historical delete button');
     await key('Enter');
     await until('keyboard opens confirmation', () => js("$('session-delete-dialog').open"));
     assert.equal((await call('getState')).sessionId, latest.id); await confirm(older.id); await ready(latest.id);
+    await until('removed history disappears from recents without switching chats', async () => !(await recentIds()).includes(older.id));
+    assert.deepEqual(await recentIds(), [latest.id, middle.id]);
     assert.equal(await exists(undoFile(older.id)), false); assert.equal(await exists(sessionFile(middle.id)), true);
     assert.equal(await fs.readFile(path.join(project, 'notes.txt'), 'utf8'), 'PROJECT_BYTES_MUST_REMAIN\n');
     await assert.rejects(call('getSession', { id: other.id }), /项目|会话/u);

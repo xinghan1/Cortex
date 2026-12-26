@@ -10,7 +10,7 @@ const DEFAULT_CONVERSATION_TEXT_COLOR = 'white';
 const CONVERSATION_TEXT_COLORS = Object.freeze(['red', 'yellow', 'green', 'blue', 'white', 'black']);
 const DEFAULT_BACKGROUND_PRESET = 'aurora';
 const BACKGROUND_PRESETS = Object.freeze(['aurora', 'rose', 'amber', 'forest', 'ocean', 'snow', 'midnight', 'orange', 'purple', 'olive', 'pink', 'magenta', 'cyan']);
-const DEFAULT_UI_STYLE = 'glass';
+const DEFAULT_UI_STYLE = 'codex';
 const UI_STYLES = Object.freeze(['glass', 'black', 'white', 'industrial', 'deepseek', 'codex']);
 const DEFAULT_SELECTION_COLOR = null;
 const validSelectionColor = value => value === null || typeof value === 'string' && /^#[0-9a-f]{6}$/iu.test(value);
@@ -192,7 +192,8 @@ class AppearanceStore {
           }
           if (value.version >= 3) this.#state.conversationTextColor = value.conversationTextColor;
           if (value.version >= 4) this.#state.backgroundPreset = value.backgroundPreset;
-          if (value.version >= 6) this.#state.uiStyle = value.uiStyle;
+          // Older profiles predate the style picker and were authored on glass.
+          this.#state.uiStyle = value.version >= 6 ? value.uiStyle : 'glass';
           if (value.version >= 7) this.#state.selectionColor = value.selectionColor?.toLowerCase() ?? null;
         } catch {
           // A damaged background must not prevent startup or overwrite the

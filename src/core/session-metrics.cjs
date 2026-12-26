@@ -153,7 +153,11 @@ function createSessionMetrics(session, usage, { unavailable = false, expectedCon
     : usage.unreportedRequests || usage.partialRequests || usage.historicalApproximate ? 'partial' : 'reported';
   const cacheStatus = unavailable || !usage.cacheReportedRequests ? 'unavailable'
     : usage.cacheReportedRequests === usage.requests && !usage.partialRequests && !usage.historicalApproximate ? 'reported' : 'partial';
+  const latest = session?.events?.findLast?.(event => event?.type === 'context-compacted' && !event.agentId);
+  const before = latest?.localBeforeTokens ?? latest?.estimatedBeforeTokens, after = latest?.estimatedAfterTokens;
   return {
+    ...(validTokens(before) && validTokens(after) && validTokens(latest?.count) && latest.count > 0
+      ? { lastCompaction: { count: latest.count, before, after } } : {}),
     rounds: session?.demo ? 0 : (session?.messages || []).filter(message => message.role === 'user').length,
     steps: validTokens(session?.toolSteps) ? session.toolSteps : (session?.events || []).filter(event => event.type === 'tool-start').length,
     inputTokens: unavailable ? null : usage.inputTokens,

@@ -169,7 +169,8 @@ module.exports = async function smokeWindowChrome({ win, output, dataDir }) {
     await call('openProject', { path: fixture });
     win.setSize(980, 740);
     await setScaleWithCommands(160);
-    const compact = await until('980px overlay layout settled', async () => { const value = await geometry(); return value.viewport.width >= 978 && value.viewport.width <= 982 && value; });
+    // Windows may round the requested outer size at fractional display scaling.
+    const compact = await until('980px overlay layout settled', async () => { const value = await geometry(); return Math.abs(value.viewport.width - 980) <= 4 && value; });
     validateNormal(compact);
     assert.equal(await js("document.getElementById('workspace-label').textContent"), path.basename(fixture));
     await openPopup('menu-view','app-menu-popup','large-text native pointer menu');

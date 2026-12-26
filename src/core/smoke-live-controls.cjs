@@ -6,6 +6,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const { BrowserWindow } = require('electron');
+const { replyToCompletion } = require('./smoke-model-helpers.cjs');
 
 module.exports = async function smokeLiveControls({ win, output, dataDir, store }) {
   assert.equal(win.webContents.isOffscreen(), true);
@@ -18,6 +19,7 @@ module.exports = async function smokeLiveControls({ win, output, dataDir, store 
   const markers = Object.fromEntries(['allow', 'deny', 'ask', 'stale', 'stop'].map(name => [name, 'LIVE_CMD_' + name.toUpperCase() + '_' + nonce]));
   const reasons = { allow: '仅执行隔离项目内已授权的验证命令。', deny: '模拟审批拒绝此项操作，命令未运行。', ask: '模拟审批无法确认影响，请由用户确认。' };
   const records = [], problems = [], runIds = new Map();
+  const completionModels = [];
   const sourceA = 'PROJECT_A_READ_' + nonce, sourceB = 'PROJECT_B_READ_' + nonce;
   let child, other, configured = false, stage = 'create isolated fixtures';
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -114,6 +116,7 @@ module.exports = async function smokeLiveControls({ win, output, dataDir, store 
       assert.equal(request.method, 'POST'); assert.equal(request.url, '/v1/responses');
       let raw = ''; for await (const chunk of request) { raw += chunk; assert.ok(raw.length < 2000000); }
       const body = JSON.parse(raw), input = body.input || [], systems = input.filter(item => item.role === 'system').map(outputText);
+      if (replyToCompletion(response, body)) { completionModels.push(body.model); return; }
       const review = systems.some(text => text.startsWith('[APPROVAL_REVIEW]'));
       const latest = outputText(input.filter(item => item.role === 'user').at(-1));
       let name, payload;
@@ -255,8 +258,11 @@ module.exports = async function smokeLiveControls({ win, output, dataDir, store 
     assert.equal((await state(other)).settings.model, models.a); assert.equal((await state(other)).permissionMode, 'request'); assert.equal((await state(other)).approvalReviewer.model, null);
 
     stage = 'all real request usage is recorded once under the actual model and purpose';
-    await until('cancelled-review usage commits', () => store.usage.records.slice(initialLedger).filter(record => sessionIds.includes(record.sessionId)).length === records.length);
-    const ledger = store.usage.records.slice(initialLedger).filter(record => sessionIds.includes(record.sessionId));
+    const recorded = () => store.usage.records.slice(initialLedger).filter(record => sessionIds.includes(record.sessionId));
+    await until('cancelled-review and composer usage commit', () => recorded().length === records.length + completionModels.length);
+    const ledger = recorded().filter(record => record.purpose !== 'prompt-completion');
+    assert.deepEqual(recorded().filter(record => record.purpose === 'prompt-completion').map(row => row.model).sort(),
+      [...completionModels].sort(), 'Each composer hint must count separately under its actual model');
     assert.equal(ledger.length, records.length); assert.equal(new Set(ledger.map(record => record.id)).size, records.length);
     const expected = records.filter(record => record.released).map(record => [record.inputTokens, record.outputTokens, record.model, record.actor === 'review' ? 'approval-review' : 'main']).sort((a, b) => a[0] - b[0]);
     const actual = ledger.filter(record => record.reported).map(record => [record.inputTokens, record.outputTokens, record.model, record.purpose || 'main']).sort((a, b) => a[0] - b[0]);
@@ -266,7 +272,8 @@ module.exports = async function smokeLiveControls({ win, output, dataDir, store 
     assert.deepEqual(problems, []);
     for(const target of [child,other])assert.deepEqual(await js(`({current:$('messages').querySelectorAll('.approval-review-card').length,ever:window.__liveControls.reviewCardsObserved})`,target),{current:0,ever:0},'Approval review must remain out of the conversation for the entire run');
     await capture('live-controls-completed.png');
-    const result = { status: 'completed', realExternalApi: false, actualLoopbackProviderRequests: records.length,
+    const result = { status: 'completed', realExternalApi: false, actualLoopbackProviderRequests: records.length + completionModels.length,
+      composerRequests: completionModels.length,
       nativeModelSwitchDuringRequest: true, inFlightOldModelNextRequestNewModel: true, projectSelectionsAndPermissionsIsolated: true,
       nativePermissionSwitchWhilePending: true, controlsRemainOneOriginalNode: true, fullModeReleasesPendingWithoutSecondApproval: true,
       independentReviewContextAndNoTools: true, defaultCurrentReviewModel: true, nativeTextOnlyReviewerSelection: true,

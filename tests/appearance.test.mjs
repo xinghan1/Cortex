@@ -10,7 +10,8 @@ const testRoot = path.resolve('tests', '.tmp');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
 const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD3+iiigD//2Q==', 'base64');
 const WEBP = Buffer.from('UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA=', 'base64');
-const initial = { backgroundImage: null, backgroundName: '', backgroundTransparency: 28, panelFrost: 70, panelTransparency: 30, conversationTextColor: 'white', backgroundPreset: 'aurora', uiStyle: 'glass', selectionColor: null };
+const initial = { backgroundImage: null, backgroundName: '', backgroundTransparency: 28, panelFrost: 70, panelTransparency: 30, conversationTextColor: 'white', backgroundPreset: 'aurora', uiStyle: 'codex', selectionColor: null };
+const legacyDefaults = { ...initial, uiStyle: 'glass' };
 const decoder = () => ({ width: 1, height: 1 });
 
 async function fixture(t) {
@@ -137,11 +138,11 @@ test('version 1 backgrounds load with default panel settings without rewriting a
     await fs.utimes(file, new Date('2000-01-01T00:00:00Z'), new Date('2000-01-01T00:00:00Z'));
     const modified = (await fs.stat(file)).mtimeMs;
     const store = await new AppearanceStore({ dataDir, decodeImage: decoder }).init();
-    assert.deepEqual(store.snapshot(), { ...initial, ...background, backgroundTransparency: 49 });
+    assert.deepEqual(store.snapshot(), { ...legacyDefaults, ...background, backgroundTransparency: 49 });
     assert.equal(await fs.readFile(file, 'utf8'), contents);
     assert.equal((await fs.stat(file)).mtimeMs, modified);
     const changed = await store.setAppearance({ panelFrost: 24 });
-    assert.deepEqual(changed, { ...initial, ...background, backgroundTransparency: 49, panelFrost: 24 });
+    assert.deepEqual(changed, { ...legacyDefaults, ...background, backgroundTransparency: 49, panelFrost: 24 });
     assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { version: 7, ...changed });
     assert.deepEqual((await new AppearanceStore({ dataDir, decodeImage: decoder }).init()).snapshot(), changed);
   }
@@ -158,7 +159,7 @@ test('version 2 backgrounds average legacy frost and default new settings withou
   const contents = JSON.stringify(legacy) + '\n';
   await fs.writeFile(file, contents);
   const store = await new AppearanceStore({ dataDir, decodeImage: decoder }).init();
-  const expected = { ...initial, backgroundImage: legacy.backgroundImage, backgroundName: legacy.backgroundName, backgroundTransparency: 39, panelFrost: 22 };
+  const expected = { ...legacyDefaults, backgroundImage: legacy.backgroundImage, backgroundName: legacy.backgroundName, backgroundTransparency: 39, panelFrost: 22 };
   assert.deepEqual(store.snapshot(), expected);
   assert.equal(await fs.readFile(file, 'utf8'), contents);
   const changed = await store.setAppearance({ conversationTextColor: 'blue' });
@@ -178,7 +179,7 @@ test('version 3 backgrounds preserve image and text color while averaging frost 
   const contents = JSON.stringify(legacy) + '\n';
   await fs.writeFile(file, contents);
   const store = await new AppearanceStore({ dataDir, decodeImage: decoder }).init();
-  const expected = { ...initial, backgroundImage: legacy.backgroundImage, backgroundName: legacy.backgroundName, backgroundTransparency: 43, panelFrost: 28, conversationTextColor: 'green' };
+  const expected = { ...legacyDefaults, backgroundImage: legacy.backgroundImage, backgroundName: legacy.backgroundName, backgroundTransparency: 43, panelFrost: 28, conversationTextColor: 'green' };
   assert.deepEqual(store.snapshot(), expected);
   assert.equal(await fs.readFile(file, 'utf8'), contents);
   const changed = await store.setAppearance({ panelTransparency: 55 });
@@ -200,7 +201,7 @@ test('version 4 migration rounds mixed frost to one setting and preserves the im
   await fs.utimes(file, new Date('2000-01-01T00:00:00Z'), new Date('2000-01-01T00:00:00Z'));
   const modified = (await fs.stat(file)).mtimeMs;
   const store = await new AppearanceStore({ dataDir, decodeImage: decoder }).init();
-  const expected = { ...initial, backgroundImage: legacy.backgroundImage, backgroundName: legacy.backgroundName, backgroundTransparency: 64, panelFrost: 33, conversationTextColor: 'blue', backgroundPreset: 'forest' };
+  const expected = { ...legacyDefaults, backgroundImage: legacy.backgroundImage, backgroundName: legacy.backgroundName, backgroundTransparency: 64, panelFrost: 33, conversationTextColor: 'blue', backgroundPreset: 'forest' };
   assert.deepEqual(store.snapshot(), expected);
   assert.equal(await fs.readFile(file, 'utf8'), contents);
   assert.equal((await fs.stat(file)).mtimeMs, modified);

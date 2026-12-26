@@ -58,7 +58,11 @@ test('native pet stays attached to its owner, forwards only its own input, and d
   owner.webContents.emit('render-process-gone'); assert.equal(child.visible, false);
   assert.deepEqual(await pet.update(state), { visible: true });
   assert.deepEqual(await pet.update({ visible: false }), { visible: false }); assert.equal(child.visible, false);
+  const contents = owner.webContents;
+  Object.defineProperty(owner, 'webContents', { get() { throw new Error('Object has been destroyed'); } });
   owner.emit('closed'); assert.equal(child.dead, true); assert.equal(ipcMain.listenerCount('cortex:pet-native-input'), 0);
+  assert.equal(contents.listenerCount('did-start-loading'), 0);
+  assert.equal(contents.listenerCount('render-process-gone'), 0);
   pet.dispose();
 });
 

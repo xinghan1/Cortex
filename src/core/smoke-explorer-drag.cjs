@@ -67,15 +67,18 @@ module.exports = async function smokeExplorerDrag({ win, output, dataDir }) {
     const target=document.querySelector(${JSON.stringify(targetSelector(destination))}),s=getComputedStyle(target),r=target.getBoundingClientRect();
     return {highlighted:target.classList.contains('file-drop-target'),background:s.backgroundColor,shadow:s.boxShadow,opacity:s.opacity,visible:target.checkVisibility(),transition:s.transition,rect:{x:r.x,y:r.y,width:r.width,height:r.height}};
   })()`);
-  const assertTargetHighlight=async destination=>{
+  const assertTargetHighlight=async (destination, theme='codex')=>{
+    const [fill, outline] = theme === 'glass'
+      ? ['rgba(143, 190, 255, 0.24)', 'rgba(184, 217, 255, 0.75)']
+      : ['rgb(54, 55, 60)', 'rgb(227, 227, 232)'];
     const value=await until('drop target material finishes transitioning',async()=>{
       const current=await targetStyle(destination);
       assert.equal(current.highlighted,true,'Drop highlight disappeared before paint');
-      return current.background==='rgba(143, 190, 255, 0.24)'&&current.shadow.includes('rgba(184, 217, 255, 0.75)')&&current;
+      return current.background===fill && current.shadow.includes(outline) && current;
     });
     assert.equal(value.highlighted,true,'Drop highlight disappeared before paint');
-    assert.equal(value.background,'rgba(143, 190, 255, 0.24)','Drop target did not receive the blue highlight material');
-    assert.ok(value.shadow.includes('rgba(184, 217, 255, 0.75)'),'Drop target lost its visible inner highlight');
+    assert.equal(value.background,fill,'Drop target must match the active theme');
+    assert.ok(value.shadow.includes(outline) && value.shadow.includes('inset'),'Drop target lost its visible inner highlight');
     assert.equal(value.opacity,'1');assert.equal(value.visible,true);return value;
   };
   const capture=async name=>{
@@ -111,6 +114,11 @@ module.exports = async function smokeExplorerDrag({ win, output, dataDir }) {
     stage='dirty selected file moves into directory';await open('moving.txt');
     let dirty='DIRTY_BEFORE_DROP_'+randomUUID()+'\n';await edit(dirty);
     await begin('moving.txt');assert.deepEqual(await over('target'),{accepted:true,highlighted:true});
+    await call('setAppearance',{uiStyle:'glass'});
+    await until('glass theme',()=>js("document.documentElement.dataset.uiStyle==='glass'"));
+    await assertTargetHighlight('target', 'glass');
+    await call('setAppearance',{uiStyle:'codex'});
+    await until('codex theme',()=>js("document.documentElement.dataset.uiStyle==='codex'"));
     await assertTargetHighlight('target');
     await capture('explorer-drag-target.png');
     const highlightedTarget=await assertTargetHighlight('target');

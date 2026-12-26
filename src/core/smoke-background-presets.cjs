@@ -66,7 +66,7 @@ module.exports = async function smokeBackgroundPresets({win,output,dataDir}) {
   try{
     await fs.mkdir(output,{recursive:true});await js('window.synoraAppearance.ready');original=await call('getAppearance');
     assert.equal(original.backgroundImage,null,'Preset smoke requires fresh/default isolated appearance data');
-    win.setSize(1440,1000);await call('setAppearance',independent);await js('window.synoraAppearance.open()');
+    win.setSize(1440,1000);await call('setAppearance',{...independent, uiStyle:'glass'});await js('window.synoraAppearance.open()');
     assert.deepEqual((await snapshot()).choices.map(item=>item.id).sort(),[...ids].sort(),'Missing built-in backgrounds');
     const images=new Set();
     for(const id of ids){stage='native '+id+' selection';images.add((await select(id)).image);}
@@ -101,7 +101,7 @@ module.exports = async function smokeBackgroundPresets({win,output,dataDir}) {
     dialog.showOpenDialog=chooser;
     if(!win.isDestroyed()){
       await js("document.getElementById('appearance-dialog')?.close()").catch(()=>{});
-      if(original?.backgroundImage===null){await call('resetBackground').catch(()=>{});await call('setAppearance',Object.fromEntries(['backgroundPreset',...Object.keys(independent)].map(field=>[field,original[field]]))).catch(()=>{});await js('window.synoraAppearance.settled()').catch(()=>{});}
+      if(original?.backgroundImage===null){await call('resetBackground').catch(()=>{});await call('setAppearance',Object.fromEntries(['uiStyle','backgroundPreset',...Object.keys(independent)].map(field=>[field,original[field]]))).catch(()=>{});await js('window.synoraAppearance.settled()').catch(()=>{});}
       win.setBounds(bounds);
     }
     await fs.unlink(fixture).catch(()=>{});

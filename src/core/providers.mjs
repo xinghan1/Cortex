@@ -69,6 +69,23 @@ function fail(message, code = 'PROVIDER_PROTOCOL_ERROR') {
   throw new ProviderError(message, code);
 }
 
+// Only an explicit input-window rejection is recoverable by compacting.
+// Output truncation, quota/auth errors, transport failures and arbitrary 400s
+// must never trigger an extra paid request. Do not forward raw error objects.
+function rejectContextOverflow(detail) {
+  if (/^(?:max_tokens|max_completion_tokens|max_output_tokens|output_tokens)$/iu.test(detail?.param ?? '')) return;
+  const code = typeof detail === 'string' ? detail : detail?.code ?? detail?.type;
+  const message = typeof detail?.message === 'string' ? detail.message.slice(0, 700) : '';
+  const exact = /^(?:context_length_exceeded|model_context_window_exceeded|context_window_exceeded|input_too_long|prompt_too_long)$/iu;
+  const generic = /^(?:invalid_request_error|invalid_argument|bad_request|invalid_parameter|400|422)$/iu;
+  if (exact.test(code ?? '') || ((!code || generic.test(code)) && (
+    /\b(?:prompt is too long|input (?:tokens?|token count) exceeds? (?:the )?(?:maximum|limit)|input exceeds (?:the )?context window|maximum context length is [\d,]+ tokens)\b/iu.test(message)
+    || /(?:输入|上下文)(?:内容|长度|令牌数|[Tt]oken 数)?(?:过长|超出(?:了)?(?:模型)?(?:最大|上限)|超过(?:了)?(?:模型)?(?:最大|上限))/u.test(message)
+  ))) {
+    fail('模型可用上下文不足，未执行本次工具调用。请检查模型容量或缩短单条输入。', 'PROVIDER_CONTEXT_OVERFLOW');
+  }
+}
+
 function cancelResponseBody(body) {
   // Cancelling an injected/failed transport may itself never settle. Request
   // cancellation immediately, but do not let cleanup block the abort result.
@@ -914,9 +931,7 @@ function createAccumulator(provider, onTextDelta, { model, endpoint, apiKey, onP
   }
 
   function rejectIncomplete(reason) {
-    if (reason === 'model_context_window_exceeded') {
-      fail('模型上下文容量不足，工具调用未执行；请压缩上下文后重试。', 'PROVIDER_TRUNCATED');
-    }
+    rejectContextOverflow(reason);
     if (['max_tokens', 'length', 'max_output_tokens'].includes(reason)) {
       fail('单次模型输出达到长度限制，工具调用未执行；请拆分任务或降低思考档位后重试。', 'PROVIDER_TRUNCATED');
     }
@@ -966,6 +981,7 @@ function createAccumulator(provider, onTextDelta, { model, endpoint, apiKey, onP
       if (planError) throw planError;
     }
     if (value.error || type === 'error' || type === 'response.failed') {
+      rejectContextOverflow(value.response?.error ?? value.error ?? value);
       fail('模型服务返回错误，请检查模型、额度及服务状态。', 'PROVIDER_API_ERROR');
     }
     if (responses) {
@@ -992,11 +1008,15 @@ function createAccumulator(provider, onTextDelta, { model, endpoint, apiKey, onP
         if (Array.isArray(value.response?.output)) {
           nativeOutput = value.response.output.map((item, index) => openAIItem(item, index, true));
         }
-        if (value.response?.status === 'failed' || value.response?.error) fail('模型响应失败，请重试。', 'PROVIDER_API_ERROR');
+        if (value.response?.status === 'failed' || value.response?.error) {
+          rejectContextOverflow(value.response.error);
+          fail('模型响应失败，请重试。', 'PROVIDER_API_ERROR');
+        }
         rejectIncomplete(value.response?.incomplete_details?.reason);
         if (value.response?.status === 'incomplete') fail('模型响应未完整结束，工具调用未执行。', 'PROVIDER_TRUNCATED');
         complete = true;
       } else if (type === 'response.incomplete') {
+        rejectIncomplete(value.response?.incomplete_details?.reason);
         fail('模型响应被截断，工具调用未执行；请调整输出上限或上下文。', 'PROVIDER_TRUNCATED');
       }
     } else if (chat) {
@@ -1085,7 +1105,10 @@ function createAccumulator(provider, onTextDelta, { model, endpoint, apiKey, onP
   function json(value) {
     if (!isObject(value)) fail('模型服务返回了无效响应。', 'PROVIDER_API_ERROR');
     setUsage(value.usage);
-    if (value.error) fail('模型服务返回了无效响应。', 'PROVIDER_API_ERROR');
+    if (value.error) {
+      rejectContextOverflow(value.error);
+      fail('模型服务返回了无效响应。', 'PROVIDER_API_ERROR');
+    }
     if (responses) {
       if (!Array.isArray(value.output)) fail('模型 Responses 响应缺少 output。');
       event({ type: 'response.completed', response: value });
@@ -1195,6 +1218,7 @@ function createOllamaAccumulator(onTextDelta, { model, endpoint, apiKey, onProgr
     progress();
     if (value.error) {
       const detail = safeErrorField(typeof value.error === 'string' ? value.error : value.error?.message, apiKey, 700);
+      rejectContextOverflow({ code: value.error?.code, message: detail });
       fail(`Ollama 返回错误，请检查服务状态、已部署模型及模型能力。${detail ? ` 服务详情：${detail}` : ''}`, 'PROVIDER_API_ERROR');
     }
     if (value.message !== undefined) {
@@ -1592,6 +1616,7 @@ async function requestStandardModel({
     if (!response.ok) {
       const detail = await errorDetails(response, apiKey.trim(), Math.min(MAX_ERROR_RESPONSE_BYTES, maxResponseBytes ?? MAX_ERROR_RESPONSE_BYTES), lifetime.read, provider === 'ollama');
       const unavailableGroup = provider !== 'ollama' && authMode !== 'chatgpt' && [400, 403, 404, 422, 429, 500, 502, 503].includes(response.status) && modelGroupUnavailable(detail);
+      if (!unavailableGroup && [400, 413, 422].includes(response.status)) rejectContextOverflow(detail);
       const failure = unavailableGroup
         ? new ProviderError(`HTTP ${response.status}：中转站当前分组没有可用的上游账号或渠道支持此模型。请更换当前分组可用的模型、切换分组，或联系服务商配置上游渠道。`, `PROVIDER_HTTP_${response.status}`)
         : httpError(response.status, effectiveReasoningEffort, authMode);

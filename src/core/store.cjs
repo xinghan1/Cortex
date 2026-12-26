@@ -222,6 +222,8 @@ class Store {
     next.provider = input.provider;
     await this.write('settings.json', next);
     this.settings = next;
+    // Stored titles/previews must be redacted again when credentials change.
+    this.#historyIndex.clear();
     return this.publicSettings();
   }
   key(provider) {
@@ -262,47 +264,68 @@ class Store {
       await fs.rm(temporary, { force: true }).catch(() => {});
     }
   }
-  async listSessions() {
-    const names = await fs.readdir(path.join(this.dir, 'sessions'));
-    const projects = new Map();
-    for (const name of names.filter(x => /^[a-f0-9-]+\.json$/.test(x))) {
-      try {
-        const data = JSON.parse(await fs.readFile(path.join(this.dir, 'sessions', name), 'utf8'));
-        if (data.id + '.json' !== name || typeof data.title !== 'string' || typeof data.updatedAt !== 'string') continue;
-        if (!meaningfulSession(data)) continue;
-        const project = projectIdentity(data.workspace);
-        const updated = Date.parse(data.updatedAt);
-        if (!project || !Number.isFinite(updated)) continue;
-        const previous = projects.get(project.key);
-        if (previous && (previous.updated > updated || (previous.updated === updated && previous.session.id.localeCompare(data.id) >= 0))) continue;
-        projects.set(project.key, { updated, session: { id: data.id, title: project.title, updatedAt: data.updatedAt, workspace: data.workspace, demo: false } });
-      } catch { /* a damaged session must not prevent opening the app */ }
+  // Project menus and the command palette share a small in-memory index. Never
+  // cache transcripts, attachments or tool output. A read of the actual session
+  // still goes through getSession and its validation, including after a fork.
+  #historyIndex = new Map();
+  async #historyRows() {
+    const dir = path.join(this.dir, 'sessions');
+    const names = (await fs.readdir(dir)).filter(name => name.endsWith('.json') && UUID.test(name.slice(0, -5)));
+    const present = new Set(names);
+    for (const name of this.#historyIndex.keys()) if (!present.has(name)) this.#historyIndex.delete(name);
+    const rows = [];
+    // Stat in bounded groups. Parse only changed files, one at a time, since
+    // even one conversation with screenshots can span many megabytes.
+    for (let i = 0; i < names.length; i += 32) {
+      const chunk = names.slice(i, i + 32);
+      const stats = await Promise.all(chunk.map(name => fs.lstat(path.join(dir, name), { bigint: true }).catch(() => null)));
+      for (const [index, name] of chunk.entries()) {
+        const stat = stats[index];
+        if (!stat?.isFile() || this.#deletedSessions.has(name.slice(0, -5))) continue;
+        const version = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
+        let entry = this.#historyIndex.get(name);
+        if (entry?.version !== version) {
+          try {
+            const data = JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'));
+            const project = projectIdentity(data?.workspace);
+            const valid = project && data?.id + '.json' === name && typeof data.title === 'string'
+              && data.temporary !== true && isoDate(data.updatedAt) && meaningfulSession(data);
+            entry = { version, row: valid ? this.#historyRow(data, project) : null };
+            this.#historyIndex.set(name, entry);
+          } catch { continue; } // A damaged or disappearing file cannot block other projects.
+        }
+        if (entry.row) rows.push(entry.row);
+      }
     }
-    return [...projects.values()].sort((a, b) => b.updated - a.updated || a.session.id.localeCompare(b.session.id)).slice(0, 100).map(project => project.session);
+    return rows;
+  }
+  #historyRow(data, project) {
+    const firstPrompt = data.messages.find(message => message?.role === 'user' && typeof message.content === 'string' && message.content.trim());
+    const summary = firstPrompt?.content || (data.messages.some(hasImage) ? '图片消息' : '历史会话');
+    const preview = [...this.redact(summary).replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()].slice(0, 80).join('');
+    return { key: project.key, updated: Date.parse(data.updatedAt),
+      project: { id: data.id, title: project.title, updatedAt: data.updatedAt, workspace: data.workspace, demo: false },
+      session: { id: data.id, title: this.sessionTitle(data), preview,
+        createdAt: isoDate(data.createdAt) ? new Date(data.createdAt).toISOString() : null,
+        updatedAt: new Date(data.updatedAt).toISOString() },
+    };
+  }
+  async listSessions() {
+    const projects = new Map();
+    for (const row of await this.#historyRows()) {
+      const previous = projects.get(row.key);
+      if (previous && (previous.updated > row.updated || (previous.updated === row.updated && previous.project.id.localeCompare(row.project.id) >= 0))) continue;
+      projects.set(row.key, row);
+    }
+    return [...projects.values()].sort((a, b) => b.updated - a.updated || a.project.id.localeCompare(b.project.id))
+      .slice(0, 100).map(row => ({ ...row.project }));
   }
   async listProjectSessions(workspace) {
     const selected = projectIdentity(workspace);
     if (!selected) return [];
-    const names = await fs.readdir(path.join(this.dir, 'sessions'));
-    const sessions = [];
-    for (const name of names.filter(value => value.endsWith('.json') && UUID.test(value.slice(0, -5)))) {
-      try {
-        const data = JSON.parse(await fs.readFile(path.join(this.dir, 'sessions', name), 'utf8'));
-        if (data?.id + '.json' !== name || typeof data.title !== 'string' || data.temporary === true
-            || !meaningfulSession(data) || !isoDate(data.updatedAt)) continue;
-        const project = projectIdentity(data.workspace);
-        if (project?.key !== selected.key) continue;
-        const firstPrompt = data.messages.find(message => message?.role === 'user' && typeof message.content === 'string' && message.content.trim());
-        const summary = firstPrompt?.content || (data.messages.some(hasImage) ? '图片消息' : '历史会话');
-        const preview = [...this.redact(summary).replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()].slice(0, 80).join('');
-        sessions.push({
-          id: data.id, title: this.sessionTitle(data), preview,
-          createdAt: isoDate(data.createdAt) ? new Date(data.createdAt).toISOString() : null,
-          updatedAt: new Date(data.updatedAt).toISOString(),
-        });
-      } catch { /* A damaged or disappearing history file must not block the menu. */ }
-    }
-    return sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id)).slice(0, 100);
+    return (await this.#historyRows()).filter(row => row.key === selected.key)
+      .sort((a, b) => b.updated - a.updated || a.session.id.localeCompare(b.session.id))
+      .slice(0, 100).map(row => ({ ...row.session }));
   }
   async getSession(id) {
     if (!/^[a-f0-9-]{36}$/.test(String(id))) throw new Error('会话 ID 无效。');
@@ -349,6 +372,7 @@ class Store {
     return this.#queueSession(snapshot.id, async () => {
       if (this.#deletedSessions.has(snapshot.id)) throw new Error('会话记录已删除，不能重新保存。');
       await this.write(path.join('sessions', `${snapshot.id}.json`), snapshot);
+      this.#historyIndex.delete(snapshot.id + '.json');
     });
   }
   async flushSessions() {
@@ -375,6 +399,7 @@ class Store {
   async deleteSession(id, workspace, { temporary = false } = {}) {
     await this.validateSessionDeletion(id, workspace, { temporary });
     this.#deletedSessions.add(id);
+    this.#historyIndex.delete(id + '.json');
     try {
       return await this.#queueSession(id, async () => {
         const directory = path.join(this.dir, 'sessions'), filename = path.join(directory, `${id}.json`);

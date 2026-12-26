@@ -4,6 +4,7 @@
   function create({ input, hint, ghost, getContext, canSuggest = () => false, request, cancel }) {
     let active = null, suggestion = null, liveRound = null, composing = false, inserting = false, disposed = false, inputSerial = 0;
     const completedRounds = new Set();
+    let inserted = null;
     const doc = input.ownerDocument, listeners = [];
     const listen = (node, name, handler) => { node.addEventListener(name, handler); listeners.push(() => node.removeEventListener(name, handler)); };
     const context = () => getContext() || null;
@@ -34,7 +35,7 @@
     };
     const stop = (text) => {
       const previous = active;
-      active = null; suggestion = null;
+      active = null; suggestion = null; inserted = null;
       if (previous) Promise.resolve().then(() => cancel({ id: previous.id })).catch(() => {});
       render('idle', text || 'Tab 补全提示词');
     };
@@ -42,7 +43,11 @@
       && value.serial === inputSerial && (value.automatic || value.offset === input.selectionStart && value.offset === input.selectionEnd)
       && value.identity === identity(context());
     const sync = () => {
+      // Usage and settings updates can arrive just after insertText. Keep the
+      // undo hint for this draft until the user edits it or changes context.
+      if (inserted && (!editable() || input.value !== inserted.text || identity(context()) !== inserted.identity)) inserted = null;
       if (active && !matches(active) || suggestion && !validSuggestion()) stop();
+      else if (inserted) render('completed', '已补全 · Ctrl+Z 撤销');
       else if (!active) render(suggestion ? 'suggested' : 'idle', suggestion ? 'Tab 接受建议 · Esc 取消' : undefined);
       else render('loading', '正在补全提示词… Esc 取消');
     };
@@ -59,7 +64,8 @@
         input.setSelectionRange(input.value.length, input.value.length);
         if (inputSerial === serial) input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: suffix }));
       } finally { inserting = false; }
-      render('completed', '已补全 · Ctrl+Z 撤销');
+      inserted = { text, identity: identity(context()) };
+      sync();
     }
     async function complete(auto = false) {
       if (active) return;
@@ -67,7 +73,7 @@
       if (!(auto ? automatic() : editable()) || !current || !auto && (input.selectionStart !== input.value.length || input.selectionEnd !== input.value.length)) return;
       const value = { ...current, id: globalThis.crypto.randomUUID(), draft: input.value, offset: auto ? 0 : input.selectionStart,
         identity: identity(current), serial: inputSerial, automatic: auto };
-      active = value;
+      active = value; inserted = null;
       render('loading', '正在补全提示词… Esc 取消');
       let applying = false;
       try {

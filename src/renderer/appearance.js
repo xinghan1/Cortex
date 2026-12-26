@@ -55,7 +55,7 @@
     { field: 'panelTransparency', id: 'panel-transparency', initial: 30, opacity: '--panel-opacity' },
     { field: 'conversationTextColor', kind: 'color', initial: 'white' },
     { field: 'backgroundPreset', kind: 'preset', initial: 'aurora' },
-    { field: 'uiStyle', kind: 'style', initial: 'glass' },
+    { field: 'uiStyle', kind: 'style', initial: 'codex' },
     { field: 'selectionColor', id: 'selection-color-input', kind: 'selection', initial: null },
   ].map(setting => ({ ...setting, control: setting.id ? $(setting.id) : null, value: setting.initial, dirty: false, revision: 0, queuedRevision: -1 }));
   const defaultImage = 'url("./aurora-background.svg")';

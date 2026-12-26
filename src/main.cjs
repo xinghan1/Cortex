@@ -62,7 +62,14 @@ app.setName('Cortex');
 app.setPath('userData', dataDir);
 app.setPath('sessionData', path.join(dataDir, 'chromium'));
 const imageAssetStore = createImageAssetStore({ dataDir, nativeImage, clipboard, shell });
-if (smoke) app.disableHardwareAcceleration();
+if (smoke) {
+  app.disableHardwareAcceleration();
+  // Electron otherwise opens a blocking native error box in offscreen CI.
+  process.on('uncaughtException', error => {
+    console.error('SMOKE_MAIN_ERROR', error.stack || error.message);
+    setImmediate(() => app.exit(1));
+  });
+}
 
 function preparePortableMigration() {
   if (!app.isPackaged || smoke || process.env.FORGEDESK_DATA_DIR) return;
@@ -449,7 +456,7 @@ function createWindowHost({ restoreTarget = null } = {}) {
 
 function createWindowContext(host) {
 let win, tools, currentSession, activeRun, terminal, fileManager, editorFiles;
-const remoteSession = createRemoteOperationSession({ onStop: () => { remoteIndicator.hide(); browser?.stop(); } });
+const remoteSession = createRemoteOperationSession({ onStop: () => { browser?.setRemoteControl(false); remoteIndicator.hide(); browser?.stop(); } });
 const remoteIndicator = createRemoteOperationIndicator({ BrowserWindow, screen, onExit: () => remoteSession.exit() });
 const workspaceId = randomUUID();
 let modelSelection = null, configRevision = 0, approvalReviewerModel = null;
@@ -650,12 +657,12 @@ async function saveProjectSettings(input) {
   }
   // Reuse Store's validation without modifying another project's defaults or
   // credentials. The clone never writes to disk and never returns a key.
-  const validator = Object.create(Store.prototype);
+  const validator = new Store(store.dir, safeStorage);
   validator.settings = structuredClone(store.settings);
   const local = publicSettings();
   for (const [name, selection] of Object.entries(modelSelection.providers)) Object.assign(validator.settings.providers[name], structuredClone(selection));
   validator.settings.provider = local.provider;
-  validator.crypto = safeStorage; validator.write = async () => {};
+  validator.write = async () => {};
   const result = await validator.saveSettings(input);
   rememberSelection(result);
   // Persist defaults only while every runtime is idle. Background requests use
@@ -879,7 +886,7 @@ function fileChanged(operation, result) {
   return result;
 }
 function queueSnapshot() {
-  return JSON.parse(redact(JSON.stringify({ items: pendingPrompts.map(({ id, text, mode, createdAt, attachments }) => ({ id, text, mode, createdAt, ...(attachments?.length ? { attachments } : {}) })), paused: queuePaused, reason: queueReason })));
+  return JSON.parse(redact(JSON.stringify({ items: pendingPrompts.map(({ id, text, mode, createdAt, attachments, compactBeforeSend }) => ({ id, text, mode, createdAt, ...(compactBeforeSend ? { compactBeforeSend } : {}), ...(attachments?.length ? { attachments } : {}) })), paused: queuePaused, reason: queueReason })));
 }
 function emitQueue() { emit({ type: 'pending-prompts', queue: queueSnapshot() }); }
 function pauseQueue(reason) {
@@ -900,7 +907,8 @@ async function dispatchNextPrompt() {
   const item = pendingPrompts[0];
   localOperation = true;
   try {
-    await startTask({ text: item.text, attachments: item.attachments, promptId: item.id, promptSource: item.source || 'queue', promptCreatedAt: item.createdAt });
+    await startTask({ text: item.text, attachments: item.attachments, promptId: item.id, promptSource: item.source || 'queue', promptCreatedAt: item.createdAt,
+      compactBeforeSend: item.compactBeforeSend === true });
     const index = pendingPrompts.findIndex(value => value.id === item.id);
     if (index !== -1) pendingPrompts.splice(index, 1);
     emitQueue();
@@ -949,7 +957,9 @@ async function submitPrompt(arg, { validate, source } = {}) {
     }
     const immediately = !activeRun && !pendingPrompts.length && !queuePaused;
     const mode = arg.mode === 'steer' && activeRun && !activeRun.controller.signal.aborted ? 'steer' : 'queue';
-    const item = { id: randomUUID(), text: arg.text.trim(), mode, source: source === 'pet' ? 'pet' : immediately ? 'direct' : 'queue', createdAt, ...(attachments.length ? { attachments } : {}) };
+    if (arg.compactBeforeSend === true && isExternalAgentMode(publicSettings().authMode)) throw new Error('当前官方代理自行管理上下文。');
+    const item = { id: randomUUID(), text: arg.text.trim(), mode, source: source === 'pet' ? 'pet' : immediately ? 'direct' : 'queue', createdAt,
+      ...(arg.compactBeforeSend === true ? { compactBeforeSend: true } : {}), ...(attachments.length ? { attachments } : {}) };
     pendingPrompts.push(item); emitQueue();
     if (mode === 'steer') activeRun?.interruptSteering?.();
     const started = await dispatchNextPrompt();
@@ -986,7 +996,8 @@ function takeSteering(run) {
   for (let index = pendingPrompts.length - 1; index >= 0; index--) if (ids.has(pendingPrompts[index].id)) pendingPrompts.splice(index, 1);
   emitQueue();
   for (const item of items) emit({ type: 'user-message', id: item.id, text: item.text, source: 'steering', createdAt: item.createdAt, ...(item.attachments?.length ? { attachments: item.attachments } : {}) });
-  return items.map(({ id, text, createdAt, attachments }) => ({ id, text, createdAt, source: 'steering', ...(attachments?.length ? { attachments } : {}) }));
+  return items.map(({ id, text, createdAt, attachments, compactBeforeSend }) => ({ id, text, createdAt, source: 'steering',
+    ...(compactBeforeSend ? { compactBeforeSend } : {}), ...(attachments?.length ? { attachments } : {}) }));
 }
 async function approve(request, { signal } = {}) {
   const run = activeRun;
@@ -1648,6 +1659,7 @@ async function startTask(input) {
             if (['browser_navigate', 'browser_click', 'browser_type', 'browser_scroll'].includes(name) && !(name === 'browser_navigate' && isXmlURL(args.url))) {
               return remoteSession.execute(options.toolBatchId, options.signal, signal => {
                 remoteIndicator.show(win);
+                browser.setRemoteControl(true);
                 return browser.execute(name, args, { ...options, signal, approve });
               });
             }
@@ -1666,6 +1678,7 @@ async function startTask(input) {
           onToolBatchStart: id => remoteSession.observeBatch(id),
           takeSteering: () => takeSteering(run),
           registerSteeringInterrupt: (callback, previous) => { if (callback) { run.interruptSteering = callback; if (pendingPrompts.some(item => item.mode === 'steer')) queueMicrotask(callback); } else if (run.interruptSteering === previous) run.interruptSteering = null; },
+          compactBeforeSend: input?.compactBeforeSend === true,
           contextStartIndex: currentSession.modelContext?.startIndex || 0,
           contextReference: currentSession.modelContext?.startIndex ? externalAgentPrompt('', currentSession.messages.slice(0, currentSession.modelContext.startIndex).map(message => ({ ...message, content: typeof message.content === 'string' ? redact(message.content) : message.content }))) : '',
           previousContextUsage,
@@ -1684,7 +1697,7 @@ async function startTask(input) {
       if (run.controller.signal.aborted) status = 'stopped';
       else { status = 'failed'; error = redact(cause.message || '任务失败。'); }
     } finally {
-      if (typeof remoteIndicator !== 'undefined') remoteIndicator.hide();
+      if (typeof remoteIndicator !== 'undefined') { browser?.setRemoteControl(false); remoteIndicator.hide(); }
       clearTimeout(run.petGreetingTimer);
       for (const done of [...approvals.values()]) done(false);
       await approvalController.drain(run.id);
@@ -2578,6 +2591,9 @@ const context = {
   },
   rememberSelection: rememberSessionSelection,
   activateProjectLocal,
+  releaseRemoteControl() {
+    if (remoteIndicator.active) remoteSession.exit();
+  },
   refreshBrowserVisibility: () => browser?.applyLayout(),
   clearFind: () => { lastFindText = null; },
   cancelEditorClose() { editorCloseRequest?.resolve(true); editorCloseRequest = null; },
@@ -2729,6 +2745,7 @@ const context = {
       }).catch(error => { closing = false; emit({ type: 'storage-error', error: error.message || '关闭窗口失败，请先保存文件。' }); });
     });
     win.on('resize', () => { for (const value of host.contexts) value.refreshBrowserVisibility(); });
+    for (const event of ['hide', 'minimize']) win.on(event, () => host.active?.releaseRemoteControl());
     win.on('closed', () => { host.mobileRemote?.stop().catch(() => {}); host.abortAll(); for (const value of host.contexts) { value.cancelEditorClose(); value.dispose(); } windows.delete(contentsId); });
     win.webContents.on('render-process-gone', () => { host.abortAll(); });
     const refresh = setInterval(() => { if (!win.isDestroyed()) host.broadcastState().catch(() => {}); }, 60000);
@@ -2910,6 +2927,8 @@ async function boot() {
 async function smokeTest() {
   const output = process.env.FORGEDESK_ARTIFACT_DIR || path.join(projectDir, 'artifacts');
   await fs.mkdir(output, { recursive: true });
+  // Wait for the initial IPC snapshot before installing in-memory fixtures.
+  await win.webContents.executeJavaScript('window.ForgeAppReady');
   if (process.env.FORGEDESK_SMOKE_ONLY === 'account-models') {
     const result = { version: app.getVersion(), packaged: app.isPackaged,
       ...await require('./core/smoke-account-models.cjs')({ win, output, dataDir }),
@@ -3024,7 +3043,7 @@ async function smokeTest() {
     console.log('SYNORA_DEEPSEEK_LOGIN_SMOKE_OK ' + JSON.stringify(result));
     app.quit(); return;
   }
-  if (['mobile-remote', 'pet-browser', 'scroll', 'permissions', 'window-chrome', 'compaction', 'operation-progress', 'prompt-completion', 'pet-dialog', 'pet-task', 'markdown', 'command-result', 'conversation-colors', 'background-presets', 'editor-highlight', 'editor-completion', 'disclosure-motion', 'disclosure-visibility', 'image-viewed', 'explorer', 'explorer-drag', 'explorer-selection', 'usage-analytics', 'sessions', 'history-delete', 'round-usage', 'chat-selection', 'color-style', 'external-files', 'subagents', 'live-controls', 'context-settings', 'ollama', 'editor-context-menu', 'startup-restore', 'deepseek-account', 'deepseek-easter-egg', 'task-change-summary', 'persistent-undo', 'dropdown-motion', 'queue', 'pending-compact', 'tool-operation-groups', 'xml-reading', 'browser', 'ui-styles', 'accent-palette', 'round-navigator', 'reconnect'].includes(process.env.FORGEDESK_SMOKE_ONLY)) {
+  if (['workspace-actions', 'menus', 'mobile-remote', 'pet-browser', 'scroll', 'permissions', 'window-chrome', 'compaction', 'operation-progress', 'prompt-completion', 'pet-dialog', 'pet-task', 'markdown', 'command-result', 'conversation-colors', 'background-presets', 'editor-highlight', 'editor-completion', 'disclosure-motion', 'disclosure-visibility', 'image-viewed', 'explorer', 'explorer-drag', 'explorer-selection', 'usage-analytics', 'sessions', 'history-delete', 'round-usage', 'chat-selection', 'color-style', 'external-files', 'subagents', 'live-controls', 'context-settings', 'ollama', 'editor-context-menu', 'startup-restore', 'deepseek-account', 'deepseek-easter-egg', 'task-change-summary', 'persistent-undo', 'dropdown-motion', 'queue', 'pending-compact', 'tool-operation-groups', 'xml-reading', 'browser', 'ui-styles', 'accent-palette', 'round-navigator', 'reconnect'].includes(process.env.FORGEDESK_SMOKE_ONLY)) {
     const name = process.env.FORGEDESK_SMOKE_ONLY;
     const result = { version: app.getVersion(), [name]: await require(`./core/smoke-${name}.cjs`)({ win, output, dataDir, store }) };
     if (rendererErrors.length) throw new Error('Renderer errors: ' + rendererErrors.join(' | '));

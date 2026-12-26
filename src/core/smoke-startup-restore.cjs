@@ -20,7 +20,13 @@ module.exports = async function smokeStartupRestore({ win, output, dataDir }) {
     throw new Error('Startup restore smoke timed out: ' + label);
   };
   const click = async selector => {
-    const point = await js(`(() => {const node=document.querySelector(${JSON.stringify(selector)});if(!node?.checkVisibility()||node.disabled)throw new Error('Unavailable startup control');node.scrollIntoView({block:'nearest',behavior:'instant'});const r=node.getBoundingClientRect(),p={x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};if(!node.contains(document.elementFromPoint(p.x,p.y)))throw new Error('Covered startup control');return p;})()`);
+    const point = await until('uncovered startup control ' + selector, () => js(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)});
+      if (!node?.checkVisibility() || node.disabled) return null;
+      node.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      const r = node.getBoundingClientRect(), p = { x: Math.round(r.left + r.width/2), y: Math.round(r.top + r.height/2) };
+      return node.contains(document.elementFromPoint(p.x,p.y)) ? p : null;
+    })()`));
     win.webContents.focus();
     win.webContents.sendInputEvent({ type:'mouseDown',button:'left',clickCount:1,...point });
     win.webContents.sendInputEvent({ type:'mouseUp',button:'left',clickCount:1,...point });

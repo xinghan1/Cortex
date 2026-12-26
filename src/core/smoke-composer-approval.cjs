@@ -179,7 +179,7 @@ module.exports = async function smokeComposerApproval({ win, output }) {
       await emit({ type: 'approval-request', id: approvalId, kind: 'command', title: '等待本次命令确认', command: 'display-only' });
       assert.equal(await js(`document.activeElement===$(${JSON.stringify(popupId)})`), true,
         'An arriving approval stole keyboard focus from ' + popupId);
-      assert.match((await inspect()).status, /不在自动批准范围/, 'Assist mode must explain why this operation still needs approval');
+      assert.match((await inspect()).status, /AI 无法自动批准此操作，请你决定是否继续/, 'Assist mode must explain why this operation still needs approval');
       await nativeKey('Enter');
       assert.equal((await calls()).filter(value => value.name === 'respondApproval').length, beforeMenuCalls,
         'Enter in the open ' + popupId + ' approved an operation');

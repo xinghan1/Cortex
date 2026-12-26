@@ -72,8 +72,10 @@ function createNativePetWindow({ owner, screen, BrowserWindow, ipcMain, setInter
     return { visible: false };
   }
   const resetRenderer = () => { hide(); };
-  owner.webContents.on('did-start-loading', resetRenderer);
-  owner.webContents.on('render-process-gone', resetRenderer);
+  // BrowserWindow.webContents is no longer accessible in the closed event.
+  const ownerContents = owner.webContents;
+  ownerContents.on('did-start-loading', resetRenderer);
+  ownerContents.on('render-process-gone', resetRenderer);
   async function update(next) {
     if (disposed || !next || typeof next.visible !== 'boolean') return hide();
     if (!next.visible) return hide();
@@ -97,8 +99,9 @@ function createNativePetWindow({ owner, screen, BrowserWindow, ipcMain, setInter
   }
   function dispose() {
     if (disposed) return; disposed = true; stopTimer(); ipcMain.removeListener('cortex:pet-native-input', input);
-    owner.webContents.removeListener('did-start-loading', resetRenderer);
-    owner.webContents.removeListener('render-process-gone', resetRenderer);
+    ownerContents.removeListener('did-start-loading', resetRenderer);
+    ownerContents.removeListener('render-process-gone', resetRenderer);
+    owner.removeListener('closed', dispose);
     for (const event of ['move', 'resize', 'show', 'hide', 'minimize', 'restore']) owner.removeListener(event, refresh);
     if (overlay && !overlay.isDestroyed()) overlay.destroy(); overlay = null; state = null;
   }

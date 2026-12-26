@@ -105,7 +105,7 @@ module.exports = async function smokeCompaction({ win, output, dataDir }) {
         return;
       }
       if ((scene === 'first' || scene === 'stop' || scene === 'failure') && sceneNormalRequests === 1) {
-        reply(record, [{ type: 'function_call', id: 'fc_compaction_' + scene, call_id: 'read_large_' + scene, name: 'read_file', arguments: JSON.stringify({ path: 'large-context.txt' }) }]); return;
+        reply(record, [{ type: 'function_call', id: 'fc_compaction_' + scene, call_id: 'read_large_' + scene, name: 'read_file', arguments: JSON.stringify({ path: 'large-context.txt', full_file: true }) }]); return;
       }
       assert.ok(raw.length < 180_000, 'Compacted normal request is still over the original context guard');
       assert.ok(raw.includes('COMPACTION_SUMMARY_FACT_' + suffix), 'The model request did not receive its compacted summary');
@@ -230,7 +230,8 @@ module.exports = async function smokeCompaction({ win, output, dataDir }) {
     assert.equal(await js(`document.querySelector('.task-activity.running > .task-activity-phase-line .task-activity-phase').checkVisibility({visibilityProperty:true,opacityProperty:true})`),true,'Thinking must remain visible in the conversation flow');
     assert.equal(await js(`document.getElementById('messages').textContent.includes(${JSON.stringify(privateThought)})`),false,'Private reasoning must not be shown as conversation text');
     await capture('context-compaction-thinking.png');
-    reply(heldThinking,[{type:'function_call',id:'fc_compaction_first',call_id:'read_large_first',name:'read_file',arguments:JSON.stringify({path:'large-context.txt'})}]);
+    // Default reads only return one page, which no longer crosses the guard.
+    reply(heldThinking,[{type:'function_call',id:'fc_compaction_first',call_id:'read_large_first',name:'read_file',arguments:JSON.stringify({path:'large-context.txt',full_file:true})}]);
     await until('first summary held while progress is visible',()=>heldFirstSummary);
     await visibleProgress('compaction progress visible in the live conversation');
     await verifyShimmer('.context-compaction-progress .context-compaction-message','compaction text');

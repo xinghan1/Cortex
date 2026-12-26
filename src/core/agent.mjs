@@ -51,7 +51,7 @@ function nativeStateMatches(state, config) {
   return true;
 }
 
-export async function runAgent({ config, messages, workspace, toolDefinitions, requestModel, signal, emit, redact = x => x, onUsage = async () => {}, runId, sessionId, messageStartIndex, takeSteering = async () => [], registerSteeringInterrupt = () => {}, permissionMode = 'request', contextCheckpoint = {}, onContextCompacted = async () => {}, onContextUsage = () => {}, onMessagesChanged = () => {}, onToolBatchStart = () => {}, subagentFactory, onSubagentManager = () => {}, delegatedTask, getRequestConfig, getSubagentRequestConfig, contextMeasurement, previousContextUsage, contextStartIndex = 0, contextReference = '' }) {
+export async function runAgent({ config, messages, workspace, toolDefinitions, requestModel, signal, emit, redact = x => x, onUsage = async () => {}, runId, sessionId, messageStartIndex, takeSteering = async () => [], registerSteeringInterrupt = () => {}, permissionMode = 'request', contextCheckpoint = {}, onContextCompacted = async () => {}, onContextUsage = () => {}, onMessagesChanged = () => {}, onToolBatchStart = () => {}, subagentFactory, onSubagentManager = () => {}, delegatedTask, getRequestConfig, getSubagentRequestConfig, contextMeasurement, previousContextUsage, contextStartIndex = 0, contextReference = '', compactBeforeSend = false }) {
   if (getRequestConfig !== undefined && typeof getRequestConfig !== 'function') throw new Error('实时模型配置读取器无效。');
   if (getSubagentRequestConfig !== undefined && typeof getSubagentRequestConfig !== 'function') throw new Error('子智能体模型配置读取器无效。');
   if (subagentFactory || getRequestConfig) config = freezeConfig(config);
@@ -164,6 +164,7 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
     const normalized = entries.map(entry => ({ ...entry, attachments: normalizeImageAttachments(entry.attachments) }));
     if (normalized.some(entry => !entry.text.trim() && !entry.attachments.length)) throw new Error('任务引导内容格式无效。');
     for (const entry of normalized) {
+      if (entry.compactBeforeSend === true) compactBeforeSend = true;
       messages.push({ id: entry.id, role: 'user', content: entry.text, ...(entry.createdAt ? { createdAt: entry.createdAt } : {}), ...(entry.source ? { source: entry.source } : {}), ...(entry.attachments.length ? { attachments: entry.attachments } : {}) });
       imageMessageIds.add(entry.id);
     }
@@ -398,6 +399,7 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
     steeringAlreadyApplied = false;
     signal.throwIfAborted();
     let plannedConfig = await readConfig(), reply, appliedConfig, rebuiltForConfig = null;
+    let overflow = null, recoveryUsed = false;
     let retryAttempts = 0, summaryRetryAttempts = 0, malformedRetryAttempts = 0;
     const changed = Symbol('request configuration changed');
     // A summary is its own API boundary. If configuration changes during
@@ -406,6 +408,8 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
     // are persisted even when another selection arrives while summarizing.
     while (true) {
       const system = makeSystem(plannedConfig), coordination = coordinationMessage();
+      if (overflow && overflow.config !== configIdentity(plannedConfig)) overflow = null;
+      const compactionReason = overflow ? 'provider-limit' : compactBeforeSend ? 'manual' : undefined;
       if (measurement && !contextMeasurementMatchesConfig(measurement, plannedConfig)) measurement = null;
       let prepared, summaryRequested = false;
       try {
@@ -413,7 +417,7 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
         const contextMessages = [...prefix, ...messages.slice(contextStartIndex)];
         prepared = await prepareContext({ messages: contextMessages, checkpoint: contextCheckpoint, signal, redact,
           protectedFromIndex: pendingImageGroups.size ? Math.max(0, Math.min(...pendingImageGroups.values()) - contextStartIndex + prefix.length) : undefined,
-          contextMeasurement: measurement,
+          contextMeasurement: measurement, compactionReason,
           rebuildCheckpoint: rebuiltForConfig === configIdentity(plannedConfig),
           contextCompressionTriggerTokens: plannedConfig.contextCompressionTriggerTokens,
           modelCapabilities: rememberCapabilities(plannedConfig) ?? plannedConfig.modelCapabilities, systemMessages: coordination ? [system, coordination] : [system], tools: toolDefinitions,
@@ -422,7 +426,7 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
             if (getRequestConfig && configIdentity(summaryConfig) !== configIdentity(plannedConfig))
               throw { type: changed, config: summaryConfig };
             signal.throwIfAborted();
-            emit({ type: 'context-compaction-start' });
+            emit({ type: 'context-compaction-start', ...(compactionReason ? { compactionReason } : {}) });
             summaryRequested = true;
             const summary = await askModel({ compaction: true, requestConfig: summaryConfig, retryAttempts: summaryRetryAttempts, tools: [], requestMessages: [
               { role: 'system', content: `${COMPACTION_PROMPT}\n本次摘要最多 ${maxSummaryChars} 字符，请简洁保留必要事实。${getRequestConfig ? `\n当前操作权限：${summaryConfig.permissionMode}；本次仅生成摘要，不执行操作。` : ''}` }, { role: 'user', content: source },
@@ -451,6 +455,13 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
         }
         throw error;
       }
+      // Never resend an unchanged rejected request, or re-run local tools.
+      if (overflow && !prepared.compacted) throw overflow.error;
+      overflow = null;
+      if (compactBeforeSend && !prepared.compacted) {
+        emit({ type: 'context-compaction-end', status: 'skipped', compactionReason: 'manual' });
+      }
+      compactBeforeSend = false;
       if (prepared.compacted) {
         const metadata = { ...prepared.metadata, messageIndex: messages.length,
           ...(getRequestConfig ? requestMetadata(plannedConfig) : {}) };
@@ -461,7 +472,7 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
           emit({ type: 'context-compaction-end', status: signal.aborted ? 'stopped' : 'failed' });
           throw error;
         }
-        emit({ type: 'context-compacted', text: '上下文已自动压缩', ...metadata });
+        emit({ type: 'context-compacted', text: compactionReason === 'manual' ? '上下文已压缩' : '上下文已自动压缩', ...metadata });
         measurement = null;
         invalidateContext('compacted', plannedConfig, prepared.metadata);
       }
@@ -480,11 +491,21 @@ export async function runAgent({ config, messages, workspace, toolDefinitions, r
             || !nativeStateMatches(copy.providerState, nextConfig))) delete copy.providerState;
       }
       appliedConfig = nextConfig;
+      const messageCount = messages.length;
       try {
         reply = await askModel({ requestMessages, tools: toolDefinitions, requestConfig: nextConfig, compressionMetadata: prepared.metadata, retryAttempts, malformedRetryAttempts });
       } catch (error) {
         if (error === steeringInterrupted) {
           continue mainLoop;
+        }
+        // A failed partial stream adds a local-only message. Keep that visible
+        // and stop instead of silently replaying a response the user has seen.
+        if (error?.code === 'PROVIDER_CONTEXT_OVERFLOW' && !signal.aborted && !recoveryUsed && messages.length === messageCount) {
+          recoveryUsed = true;
+          overflow = { error, config: configIdentity(nextConfig) };
+          measurement = null;
+          plannedConfig = await readConfig();
+          continue;
         }
         if (error?.type !== retryConfigChanged) throw error;
         retryAttempts = error.retryAttempts;

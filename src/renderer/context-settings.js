@@ -33,6 +33,20 @@
     const percentText = percent === null ? '—' : `${estimated ? '~' : ''}${percent.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`;
     label.textContent = `上下文已用 ${percentText}`;
     values.textContent = `${available ? compact(display.usedTokens, estimated) : '—'} / ${compact(limit)}`;
+    const policy = $('context-policy-label'), detail = $('context-policy-detail');
+    if (policy && detail) {
+      const external = window.aiCodeCommands?.getState().externalAgent === true;
+      const triggerTokens = capacity(currentState?.modelCapacity?.compressionTriggerTokens)
+        ?? (limit ? Math.floor(limit * 0.8) : 45000);
+      policy.textContent = external ? '由官方代理管理'
+        : (limit ? '80% · ' : '约 ') + triggerTokens.toLocaleString('en-US') + ' Token';
+      detail.textContent = external ? '此模式下由代理决定何时整理历史消息。'
+        : '接近上限时自动摘要，原始对话保留。短对话会跳过，生成摘要会消耗 Token。';
+      if (!external && metrics?.lastCompaction) {
+        const { count, before, after } = metrics.lastCompaction;
+        detail.textContent = `已压缩 ${count} 次，上次 ${compact(before, true)} → ${compact(after, true)} Token。\n原始对话保留，生成摘要会消耗 Token。`;
+      }
+    }
     const breakdown = metrics?.contextBreakdown;
     const matching = available && breakdown && ['estimated-local', 'estimated-allocation'].includes(breakdown.source) && breakdown.displaySource === display.source;
     const fields = [['system', 'systemTokens'], ['tools', 'toolTokens'], ['messages', 'messageTokens']];
@@ -72,8 +86,20 @@
   function open() {
     input.value = text(saved); dirty = false; error.hidden = true;
     popup.hidden = false; trigger.setAttribute('aria-expanded', 'true');
+    updateSpace();
     popup.scrollTop = 0;
     $('context-settings-close').focus({ preventScroll: true });
+  }
+  function updateSpace() {
+    if (popup.hidden || !control.getBoundingClientRect) return;
+    const { top, right } = control.getBoundingClientRect();
+    popup.style.setProperty('--context-space', Math.max(135, top - 55) + 'px');
+    popup.style.right = Math.min(0, right - popup.offsetWidth - 12) + 'px';
+  }
+  if (typeof ResizeObserver === 'function') {
+    const resize = new ResizeObserver(updateSpace);
+    resize.observe($('message-scroll'));
+    resize.observe(popup);
   }
   function update(state) {
     if (!state || typeof state !== 'object') return;

@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const { DshPetStore, PET_LIMITS, parseJsonc } = require('../src/core/dsh-pet.cjs');
 const root = path.resolve('tests', '.tmp');
 const sample = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.from('test-webm-header'), Buffer.alloc(64)]);
-const initial = { enabled: true, size: 220, x: 1, y: 1, workStatus: true, followCursor: true, packId: 'dsh-pet' };
+const initial = { enabled: false, size: 220, x: 1, y: 1, workStatus: true, followCursor: true, packId: 'dsh-pet' };
 const config = () => ({ pets: [{ name: '测试鲸鱼' }], animations: { idle: ['呼吸'], clicks: ['开心'], events: { workStatus: ['思考', ['工作', '敲键盘'], '归档', '等待', '成功', '出错'] } } });
 
 async function fixture(t) {
@@ -36,12 +36,12 @@ async function fixture(t) {
 
 const hasCode = code => error => { assert.equal(error.code, code); assert.equal(error.cause, undefined); assert.ok(error.message.length < 200); return true; };
 
-test('built-in pet is visible by default, local, cloned and requires no writable data or executable runtime', async t => {
+test('built-in pet is opt-in, local, cloned and requires no writable data or executable runtime', async t => {
   const { dataDir, store } = await fixture(t);
   await store.init();
   const { packs, ...settings } = store.snapshot();
   assert.deepEqual(settings, initial);
-  assert.equal(store.cursorTrackingEnabled(), true);
+  assert.equal(store.cursorTrackingEnabled(), false);
   assert.equal(packs.length, 1);
   assert.equal(packs[0].id, 'dsh-pet');
   assert.equal(packs[0].license, 'MIT');
@@ -127,7 +127,7 @@ test('corrupt preferences fall back safely without overwriting the original file
   const contents = '{"version":1,"enabled":false,"size":2}';
   await fs.writeFile(path.join(dataDir, 'pet-settings.json'), contents);
   await store.init();
-  assert.equal(store.snapshot().enabled, true);
+  assert.equal(store.snapshot().enabled, false);
   assert.equal(await fs.readFile(path.join(dataDir, 'pet-settings.json'), 'utf8'), contents);
 });
 

@@ -48,8 +48,7 @@
 
   function state() { return ui.getState(); }
 
-  function itemDisabled(item) {
-    const current = state();
+  function itemDisabled(item, current = state()) {
     return current.authBusy || (typeof item?.[3] === 'function' && item[3](current));
   }
 
@@ -64,6 +63,16 @@
     }
     return null;
   }
+
+  // Keep shortcuts and availability identical across the menu and the palette.
+  window.ForgeMenuActions = Object.freeze({
+    describe(action, current) {
+      const item = findItem(action);
+      return item && { title: item[1], shortcut: item[2] || '', disabled: itemDisabled(item, current) };
+    },
+    close: () => closeMenus(false),
+    invoke
+  });
 
   function positionRule(id) {
     if (positionRules.has(id)) return positionRules.get(id);
@@ -224,8 +233,18 @@
   document.addEventListener('pointerdown', (event) => { if (activeMenu && !bar.contains(event.target) && !popup.contains(event.target) && !submenu.contains(event.target)) closeMenus(false); });
   window.addEventListener('resize', () => closeMenus(false));
   window.addEventListener('aicode-ui-change', refresh);
+  // A mouse-opened menu leaves focus in the editor or explorer. Escape belongs
+  // to the visible menu first, before the focused control resets its selection.
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || (!activeMenu && !keyboardMode) || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!submenu.hidden && submenu.contains(document.activeElement)) {
+      const parent = submenuParent; closeSubmenu(); focusItem(parent);
+    } else closeMenus(true);
+  }, true);
   document.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || document.getElementById('workspace-palette')?.open) return;
     if ((event.key === 'Alt' && !event.ctrlKey && !event.metaKey && !event.repeat) || event.key === 'F10') {
       event.preventDefault();
       if (activeMenu || keyboardMode) closeMenus(true);
@@ -236,13 +255,11 @@
       const name = { f: 'file', e: 'edit', v: 'view', a: 'appearance', h: 'help' }[event.key.toLowerCase()];
       if (name) { event.preventDefault(); if (!activeMenu && !keyboardMode) savedFocus = document.activeElement; openMenu(name, true); return; }
     }
-    if (event.key === 'Escape' && keyboardMode && !activeMenu) { event.preventDefault(); closeMenus(true); return; }
     if (activeMenu) {
       const nested = !submenu.hidden && submenu.contains(document.activeElement);
       const container = nested ? submenu : popup;
       const items = enabledItems(container);
       const index = items.indexOf(document.activeElement);
-      if (event.key === 'Escape') { event.preventDefault(); if (nested) { const parent = submenuParent; closeSubmenu(); focusItem(parent); } else closeMenus(true); return; }
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
         event.preventDefault();
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;

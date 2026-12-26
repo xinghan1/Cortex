@@ -53,6 +53,44 @@ test('project session metadata contains no bodies, events, attachments, workspac
   assert.ok(!JSON.stringify(item).includes('INTERNAL_TOOL_RESULT'));
 });
 
+test('history menus share only metadata and re-read changed, replaced or deleted files', async t => {
+  const store = await fixture(t);
+  const older = await history(store, { messages: [{ role: 'user', content: 'one' }] });
+  const newer = await history(store, { messages: [{ role: 'user', content: 'two' }] });
+  const readFile = fs.readFile;
+  let reads = 0;
+  t.mock.method(fs, 'readFile', async (file, ...args) => {
+    if (path.dirname(String(file)) === path.join(store.dir, 'sessions')) reads++;
+    return readFile(file, ...args);
+  });
+  const [group] = await store.listSessions();
+  group.title = 'in-memory mutation';
+  const sessions = await store.listProjectSessions(older.workspace);
+  assert.equal(sessions.length, 2);
+  sessions[0].title = 'in-memory mutation';
+  assert.equal((await store.listSessions())[0].title, 'Demo');
+  assert.ok((await store.listProjectSessions(older.workspace)).every(item => item.title !== 'in-memory mutation'));
+  assert.equal(reads, 2, 'unchanged history bodies were read again');
+  const file = path.join(store.dir, 'sessions', older.id + '.json');
+  older.messages[0].content = 'new';
+  await fs.writeFile(file + '.replacement', JSON.stringify(older));
+  await fs.rename(file + '.replacement', file);
+  assert.equal((await store.listProjectSessions(older.workspace)).find(item => item.id === older.id).preview, 'new');
+  assert.equal(reads, 3);
+  await fs.unlink(path.join(store.dir, 'sessions', newer.id + '.json'));
+  assert.deepEqual((await store.listProjectSessions(older.workspace)).map(row => row.id), [older.id]);
+  assert.equal((await store.getSession(older.id)).messages[0].content, 'new');
+  assert.equal(reads, 4, 'opening a session reads and validates the full archive');
+});
+
+test('changing provider credentials invalidates even a warm history preview', async t => {
+  const store = await fixture(t);
+  const source = await history(store, { messages: [{ role: 'user', content: 'private-model-key is now configured' }] });
+  assert.match((await store.listProjectSessions(source.workspace))[0].title, /private-model-key/);
+  await store.saveSettings({ provider: 'deepseek', apiKey: 'private-model-key' });
+  assert.doesNotMatch(JSON.stringify(await store.listProjectSessions(source.workspace)), /private-model-key/);
+});
+
 test('session previews collapse whitespace, keep literal text and cap at 80 Unicode code points', async t => {
   const store = await fixture(t);
   await history(store, { messages: [{ role: 'user', content: '\n <script>"\t ' + '😀'.repeat(100) }] });

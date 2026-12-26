@@ -132,6 +132,9 @@ let browserController, permissionControls, sessionControls, chatSelectionMenu, s
 let contextCompacting = false;
 const contextCompactionNotices = new Set();
 const workspaceDrafts = new Map();
+const sessionDrafts = new Map();
+let lastUserPrompt = '';
+let compactBeforeSend = false;
 let restoringWorkspace = false;
 let draftAttachments = [];
 let draftAttachmentSequence = 0;
@@ -372,20 +375,50 @@ function belongsToCurrentWorkspace(value) {
 function saveWorkspaceDraft() {
   const key = currentWorkspaceId() || workspaceIdentity(appState?.workspace);
   if (!key) return;
-  workspaceDrafts.set(key, { text: $('task-input').value, attachments: draftAttachments, terminal: $('terminal-input').value });
+  workspaceDrafts.set(key, $('terminal-input').value);
+  saveSessionDraft();
 }
 
 function restoreWorkspaceDraft() {
-  const draft = workspaceDrafts.get(currentWorkspaceId() || workspaceIdentity(appState?.workspace));
-  $('task-input').value = draft?.text || '';
-  $('terminal-input').value = draft?.terminal || '';
+  $('terminal-input').value = workspaceDrafts.get(currentWorkspaceId() || workspaceIdentity(appState?.workspace)) || '';
+  restoreSessionDraft();
+}
+
+// Drafts stay in this renderer only. A project can contain several unsent
+// prompts; keep terminal input per project, and text/images per conversation.
+function draftKey(id = sessionId) { return currentWorkspaceId() + '/' + (id || ''); }
+function saveSessionDraft(temporary = appState?.temporary) {
+  const input = $('task-input'), key = draftKey();
+  if (!sessionId || temporary || (!input.value && !draftAttachments.length && !compactBeforeSend)) { sessionDrafts.delete(key); return; }
+  sessionDrafts.set(key, { text: input.value, start: input.selectionStart, end: input.selectionEnd,
+    attachments: draftAttachments, compactBeforeSend, workspaceId: currentWorkspaceId(), id: sessionId });
+}
+
+function restoreSessionDraft() {
+  const input = $('task-input'), key = draftKey(), draft = sessionDrafts.get(key);
+  sessionDrafts.delete(key);
+  input.value = draft?.text || '';
+  if (draft) input.setSelectionRange(draft.start, draft.end);
   draftAttachments = draft?.attachments || [];
+  compactBeforeSend = draft?.compactBeforeSend === true && !agentManagesContext();
   renderDraftAttachments();
+  promptCompletion?.sync();
+}
+
+function changeDraftSession(nextId, previousTemporary) {
+  if (nextId === sessionId) return;
+  // The state broadcast for the destination can precede the IPC response.
+  saveSessionDraft(previousTemporary);
+  sessionId = nextId;
+  restoreSessionDraft();
 }
 
 function activateWorkspace(state, session) {
   if (!state) return;
   if (fileNameRequest) answerFileName(null);
+  // A prompt typed on the start page has no project yet. Carry it to the
+  // first opened folder without overwriting a draft that already belongs there.
+  const startKey = !appState?.workspace && !appState?.temporary && state.workspace ? draftKey() : null;
   saveWorkspaceDraft();
   ++filesRequest;
   ++sessionRequest;
@@ -441,6 +474,10 @@ function activateWorkspace(state, session) {
     $('run-status').textContent = '准备就绪';
     $('run-status').classList.remove('running');
   }
+  if (startKey && startKey !== draftKey() && sessionDrafts.has(startKey) && !sessionDrafts.has(draftKey())) {
+    sessionDrafts.set(draftKey(), sessionDrafts.get(startKey));
+    sessionDrafts.delete(startKey);
+  }
   restoreWorkspaceDraft();
   refreshControlLocks();
   scrollBottom(true);
@@ -453,7 +490,7 @@ function canSteerPrompt() {
 function syncPromptQueue(queue) {
   if (!queue || !Array.isArray(queue.items)) return;
   promptQueue = {
-    items: queue.items.filter((item) => item && typeof item.id === 'string' && typeof item.text === 'string').map((item) => ({ id: item.id, text: item.text, attachments: messageImageAttachments(item.attachments).map((attachment) => ({ name: attachment.name, mediaType: attachment.mediaType, dataUrl: attachment.src })), mode: item.mode === 'steer' ? 'steer' : 'queue' })),
+    items: queue.items.filter((item) => item && typeof item.id === 'string' && typeof item.text === 'string').map((item) => ({ id: item.id, text: item.text, compactBeforeSend: item.compactBeforeSend === true, attachments: messageImageAttachments(item.attachments).map((attachment) => ({ name: attachment.name, mediaType: attachment.mediaType, dataUrl: attachment.src })), mode: item.mode === 'steer' ? 'steer' : 'queue' })),
     paused: queue.paused === true,
     reason: typeof queue.reason === 'string' ? queue.reason : null
   };
@@ -478,6 +515,7 @@ function renderPendingPrompts() {
     const row = element('div', 'pending-prompt-row');
     const mark = element('span', 'pending-prompt-mark', '↳'); mark.setAttribute('aria-hidden', 'true');
     const content = element('div', 'pending-prompt-preview');
+    if (item.compactBeforeSend) content.append(element('span', 'pending-compact-label', '先压缩'));
     content.append(element('span', 'pending-preview-text', item.text));
     row.append(mark, content);
     const actions = element('div', 'pending-prompt-actions');
@@ -919,6 +957,10 @@ function currentAuthMode(settings = appState?.settings || {}) {
     : settings.provider === 'anthropic' && mode === 'claude-agent' ? 'claude-agent'
     : settings.provider === 'doubao' && mode === 'ark-account' ? 'ark-account'
     : settings.provider === 'gemini' && ['gemini-account', 'antigravity-agent'].includes(mode) ? mode : 'apiKey';
+}
+
+function agentManagesContext() {
+  return ['antigravity-agent', 'kimi-agent', 'glm-agent', 'claude-agent'].includes(currentAuthMode());
 }
 
 function modelSettingsScope() { return window.ForgeRoleModels.scope(appState, settingsRole); }
@@ -1409,7 +1451,7 @@ function refreshControlLocks() {
   $('task-form').classList.toggle('has-active-task', running);
   renderComposerApproval({ restoreFocus: false });
   $('task-input').disabled = terminalRunning || (running && taskKind === 'undo') || isChatGPTBusy();
-  $('task-input').placeholder = running ? '可继续输入，发送后加入待发送列表…' : '描述需要完成的任务…';
+  $('task-input').placeholder = running ? '可继续输入，发送后加入待发送列表…' : '描述任务，输入 / 查看命令';
   promptCompletion?.sync();
   appUpdateControls?.sync();
   $('send-button').hidden = false;
@@ -1663,6 +1705,8 @@ async function retryChatGPTStorage() {
 
 function renderUsageStats(stats) {
   const periods = { day: '今日', week: '本周', month: '本月' };
+  $('usage-stats-button').classList.toggle('usage-empty', !stats?.error && !stats?.warning
+    && Object.keys(periods).every(key => stats?.[key]?.requests === 0 && stats[key].totalTokens === 0));
   Object.entries(periods).forEach(([key, label]) => {
     const period = !stats?.error && stats?.[key];
     $(`usage-${key}`).textContent = period ? count(period.totalTokens).toLocaleString('en-US') : '—';
@@ -1684,6 +1728,7 @@ function renderSessionMetrics(metrics) {
   const percent = value => validNumber(value) && value <= 100
     ? value.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) + '%' : null;
   const rounds = validNumber(metrics?.rounds) ? Math.trunc(metrics.rounds) : null;
+  $('session-metrics').classList.toggle('metrics-empty', !rounds && !metrics?.totalTokens);
   $('session-rounds').textContent = rounds === null ? '— 轮对话' : rounds ? `第 ${number(rounds)} 轮对话` : '0 轮对话';
 
   const cachePercent = metrics?.cacheStatus === 'unavailable' ? null : percent(metrics?.cacheHitPercent);
@@ -2223,6 +2268,7 @@ function renderText(container, text) {
 
 function addMessage(role, text, streaming = false, metadata = {}) {
   showConversation();
+  if (role === 'user' && text && metadata.source !== 'steering') lastUserPrompt = text;
   const message = element('article', `message ${role === 'user' ? 'user' : 'assistant'}${streaming ? ' streaming' : ''}`);
   if (role === 'user') message.dataset.messageSource = metadata.source || 'user';
   if (typeof metadata.id === 'string') {
@@ -2513,6 +2559,7 @@ function updateState(state, { syncActiveTask = true, syncPendingQueue = true, al
   const oldRoot = appState?.workspace?.root;
   const oldIdentity = activeCatalogIdentity();
   appState = state;
+  if (compactBeforeSend && agentManagesContext()) compactBeforeSend = false;
   window.synoraRoleModels?.update(state);
   sideChatControls?.update(state);
   permissionControls?.update(state);
@@ -3535,6 +3582,7 @@ function renderRoundTokenUsage(record, { unanchored = false } = {}) {
 }
 
 function clearConversation() {
+  lastUserPrompt = '';
   promptCompletion?.cancel();
   chatSelectionMenu?.close();
   cancelFileDisclosureReveal();
@@ -3561,14 +3609,15 @@ function clearConversation() {
 }
 
 async function newSession(options = {}) {
-  if (contextBusy() || isChatGPTBusy()) return;
+  if (contextBusy() || isChatGPTBusy() || draftAttachments.some(item => item.loading)) return;
   if ((editorDirty || editorSavePromise) && !(await confirmEditorTransition())) return;
   promptCompletion?.cancel();
   const workspaceId = currentWorkspaceId();
+  const previousTemporary = appState?.temporary === true;
   try {
     const session = await bridge.newSession(options);
     if (workspaceId !== currentWorkspaceId()) return;
-    sessionId = session.id;
+    changeDraftSession(session.id, previousTemporary);
     appState = { ...appState, sessionId: session.id, sessionTitle: session.title || '新会话', temporary: session.temporary === true,
       sessionMetrics: session.sessionMetrics || (appState?.sessionId === session.id ? appState.sessionMetrics : null) };
     $('temporary-indicator').hidden = session.temporary !== true;
@@ -3583,14 +3632,17 @@ async function newSession(options = {}) {
 
 async function loadSession(id) {
   if (isChatGPTBusy()) return;
+  if (draftAttachments.some(item => item.loading)) { notice('图片读取完成后即可切换对话。'); return; }
   if (contextBusy()) { notice('请先停止当前任务，并发送或清空待发送内容，再切换历史对话。'); return; }
   if (!(await confirmEditorTransition())) return;
   closeProjectDropdown();
   promptCompletion?.cancel();
   const request = ++sessionRequest;
+  const previousTemporary = appState?.temporary === true;
   try {
     const session = await bridge.getSession({ id });
     if (request !== sessionRequest) return;
+    changeDraftSession(session.id, previousTemporary);
     renderSessionSnapshot(session);
     recordNavigation({ type: 'session', id: session.id, workspace: workspacePath(session.workspace) || workspacePath(appState?.workspace) });
   } catch (error) { notice(errorText(error), true); }
@@ -3600,10 +3652,15 @@ function applySessionDeletion(result) {
   const deletedId = result?.deletedId;
   if (!deletedId || !result.state || !belongsToCurrentWorkspace(result.state)) return;
   const selectedWasDeleted = sessionId === deletedId;
+  sessionDrafts.delete(draftKey(deletedId));
+  window.ForgeWorkspaceActions?.removeHistory(deletedId);
   if (selectedWasDeleted) ++sessionRequest;
   navigationEntries = navigationEntries.filter(entry => entry.id !== deletedId && entry.sessionId !== deletedId);
   navigationIndex = Math.min(navigationIndex, navigationEntries.length - 1);
-  if (selectedWasDeleted && result.session?.id) sessionId = result.session.id;
+  if (selectedWasDeleted && result.session?.id) {
+    sessionId = result.session.id;
+    restoreSessionDraft();
+  }
   updateState(result.state);
   if (selectedWasDeleted && result.session?.id) renderSessionSnapshot(result.session);
   sessionControls?.remove(deletedId);
@@ -3656,6 +3713,10 @@ function appendContextCompactionNotice(event, target = taskProcessTarget(), pend
   contextCompactionNotices.add(key);
   const note = pendingNote || window.ForgeContextCompaction.createNotice();
   note.dataset.count = String(event.count || 1);
+  if (event.compactionReason === 'manual' || event.compactionReason === 'provider-limit') {
+    note.querySelector('.context-compaction-message').textContent = event.compactionReason === 'manual'
+      ? '上下文已压缩' : '服务端提示容量不足，已压缩上下文并重试';
+  }
   if (event.imageHistoryExceeded === true) {
     note.title = '图片历史达到单次请求上限，旧截图记录已压缩；原始图片仍保留在本地会话。';
   } else if (event.budgetMode === 'model-capacity' && Number.isFinite(event.contextLimit) && Number.isFinite(event.triggerTokens)) {
@@ -4204,7 +4265,10 @@ async function runTask(demo = false, mode = 'queue') {
     promptSubmitting = true;
     refreshControlLocks();
     try {
-      await bridge.submitPrompt({ text, attachments, mode: mode === 'steer' ? 'steer' : 'queue' });
+      const compact = compactBeforeSend;
+      await bridge.submitPrompt({ text, attachments, mode: mode === 'steer' ? 'steer' : 'queue',
+        ...(compact ? { compactBeforeSend: true } : {}) });
+      if (compact) compactBeforeSend = false;
       if ($('task-input').value === draft) $('task-input').value = '';
       clearSubmittedAttachments(submittedAttachmentIds);
       $('task-input').focus();
@@ -4267,6 +4331,10 @@ function handleEvent(event) {
       break;
     case 'context-compaction-end':
       if (!currentCompactionEvent(event)) break;
+      if (event.status === 'skipped' && event.compactionReason === 'manual') {
+        if ($('notice').hidden) setTimeout(notice('可压缩的历史较少，已跳过摘要并继续发送。'), 4500);
+        break;
+      }
       finishContextCompaction(['failed', 'stopped', 'cancelled'].includes(event.status) ? event.status : 'ended');
       if (!activeTaskActivity?.reconnect) setTaskActivityPhase('waiting', '等待模型继续');
       scrollBottom();
@@ -4310,6 +4378,7 @@ function handleEvent(event) {
       if (!event.sessionId || event.sessionId === appState?.sessionId) {
         appState = { ...appState, sessionMetrics: event.metrics };
         renderSessionMetrics(event.metrics);
+        notifyMenuState();
       }
       break;
     case 'session':
@@ -4772,7 +4841,10 @@ function bindUI() {
     setReasoningEffort();
   });
   $('settings-form').addEventListener('submit', saveSettings);
-  $('task-form').addEventListener('submit', (event) => { event.preventDefault(); runTask(); });
+  $('task-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!window.ForgeWorkspaceActions?.submitCommand()) runTask();
+  });
   $('resume-pending').addEventListener('click', resumePendingPrompts);
   $('pending-edit-form').addEventListener('submit', savePendingPromptEdit);
   $('pending-edit-input').addEventListener('input', () => { $('pending-edit-error').textContent = ''; renderPendingPromptEditState(); });
@@ -4787,7 +4859,11 @@ function bindUI() {
     try { await bridge.stopTask(); } catch (error) { notice(errorText(error), true); }
     finally { $('stop-button').disabled = false; }
   });
-  $('task-input').addEventListener('keydown', (event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); runTask(); } });
+  $('task-input').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    if (!event.repeat && !window.ForgeWorkspaceActions?.submitCommand()) runTask();
+  });
   bindConversationDisclosureVisibility();
   document.addEventListener('forge:round-navigate', () => {
     cancelFileDisclosureReveal();
@@ -4911,7 +4987,19 @@ async function initialize() {
 }
 
 window.aiCodeCommands = Object.freeze({
+  lastPrompt: () => lastUserPrompt,
+  draftSessions: () => Array.from(sessionDrafts.values()).filter(draft => draft.workspaceId === currentWorkspaceId()).map(draft => draft.id),
+  historyRevision: () => {
+    const root = workspaceIdentity(appState?.workspace);
+    const recent = appState?.sessions?.find(row => workspaceIdentity(row.workspace) === root);
+    return [currentWorkspaceId(), root, recent?.id, recent?.updatedAt, sessionId, appState?.sessionTitle].join('|');
+  },
   getState: () => ({
+    workspaceId: currentWorkspaceId(), sessionId, sessionTitle: appState?.sessionTitle,
+    hasAttachments: draftAttachments.length > 0, compactBeforeSend, contextCompacting,
+    externalAgent: agentManagesContext(), modelBusy: modelControlBusy(),
+    hasModel: Boolean(appState?.settings?.model), hasHistory: Boolean(appState?.sessionMetrics?.rounds),
+    submitting: promptSubmitting, approvals: approvals.size > 0,
     busy: contextBusy(),
     projectBusy: projectTransitionBusy(),
     authBusy: isChatGPTBusy(),
@@ -4928,6 +5016,7 @@ window.aiCodeCommands = Object.freeze({
     canForward: navigationIndex >= 0 && navigationIndex < navigationEntries.length - 1
   }),
   reportError: (error) => notice(errorText(error), true),
+  openSession: loadSession,
   execute: async (action) => {
     const stateCall = async (method, arg) => { const result = await bridge[method](arg); if (result?.settings) updateState(result); return result; };
     const editing = { undo: 'undo', redo: 'redo', cut: 'cut', copy: 'copy', paste: 'paste', delete: 'delete', 'select-all': 'selectAll' };
@@ -4936,6 +5025,24 @@ window.aiCodeCommands = Object.freeze({
       return bridge.editCommand({ command: editing[action] });
     }
     switch (action) {
+      case 'context': return window.ForgeContextSettings?.open();
+      case 'toggle-compact':
+        if (promptSubmitting || agentManagesContext() || (!compactBeforeSend && !appState?.sessionMetrics?.rounds)) return;
+        compactBeforeSend = !compactBeforeSend;
+        window.ForgeContextSettings?.close();
+        notifyMenuState();
+        $('task-input').focus();
+        return;
+      case 'latest':
+        cancelFileDisclosureReveal();
+        fileDisclosureScrollPaused = false;
+        followOutput = true;
+        scrollBottom(true);
+        $('task-input').focus({ preventScroll: true });
+        return;
+      case 'model': return openReasoningPopup();
+      case 'usage': return $('usage-stats-button').click();
+      case 'changes': setPreviewOpen(true); return showPreviewTab('changes');
       case 'new-window': return bridge.newWindow();
       case 'new-chat': return newSession();
       case 'temporary-chat': return newSession({ temporary: true });
@@ -4986,4 +5093,4 @@ window.aiCodeCommands = Object.freeze({
   }
 });
 
-initialize();
+window.ForgeAppReady = initialize();

@@ -52,6 +52,24 @@ test('Tab explicitly requests one completion and inserts only the continuation w
   assert.equal(f.requests.length, 1);
 });
 
+test('ordinary state broadcasts preserve the undo hint only for the just-completed draft', async () => {
+  for (const change of ['edit', 'session', 'blur', 'clear', 'new-request']) {
+    const f = fixture();
+    f.key('Tab'); f.reply(); await tick();
+    f.controller.sync(); f.controller.sync();
+    assert.equal(f.hint.dataset.status, 'completed');
+    assert.match(f.hint.textContent, /Ctrl\+Z/);
+    assert.equal(f.requests.length, 1);
+    if (change === 'session') f.setContext({ sessionId: 'session-b', workspaceId: 'workspace-a', model: 'fixture' });
+    if (change === 'edit') f.edit('继续');
+    if (change === 'blur') { f.doc.activeElement = null; f.input.dispatchEvent({ type: 'blur' }); }
+    if (change === 'clear') f.input.value = '';
+    if (change === 'new-request') f.key('Tab');
+    f.controller.sync();
+    assert.equal(f.hint.dataset.status, change === 'new-request' ? 'loading' : 'idle', change);
+  }
+});
+
 test('draft edits, Escape, blur, caret movement and session switches reject late replies and errors', async () => {
   for (const mode of ['edit', 'escape', 'blur', 'caret', 'session']) {
     const f = fixture(); f.key('Tab');

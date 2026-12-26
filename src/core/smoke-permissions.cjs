@@ -6,6 +6,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const { BrowserWindow } = require('electron');
+const { replyToCompletion } = require('./smoke-model-helpers.cjs');
 
 module.exports = async function smokePermissions({ win, output, dataDir }) {
   let child, other, installed = false, configured = false;
@@ -58,6 +59,7 @@ module.exports = async function smokePermissions({ win, output, dataDir }) {
       for await (const chunk of request) { raw += chunk; assert.ok(raw.length < 1_000_000); }
       const body = JSON.parse(raw);
       assert.equal(body.model, 'smoke-permissions-model');
+      if (replyToCompletion(response, body)) return;
       const latest = (body.input || []).filter(item => item.role === 'user').at(-1);
       const name = Object.keys(scenarios).find(key => textOf(latest?.content).includes(scenarios[key].marker));
       assert.ok(name, 'Unexpected permission fixture prompt');
@@ -160,7 +162,7 @@ module.exports = async function smokePermissions({ win, output, dataDir }) {
     await modeReady('request');
     assert.equal((await state()).permissionMode, 'request');
     await js("document.getElementById('permission-trigger').click()");
-    assert.deepEqual(await js("[...document.querySelectorAll('#permission-popup button')].map(button=>({mode:button.dataset.mode,label:button.querySelector('strong')?.textContent,role:button.getAttribute('role')}))"), [
+    assert.deepEqual(await js("[...document.querySelectorAll('#permission-popup button[data-mode]')].map(button=>({mode:button.dataset.mode,label:button.querySelector('strong')?.textContent,role:button.getAttribute('role')}))"), [
       { mode: 'request', label: '请求批准', role: 'menuitemradio' }, { mode: 'assist', label: '帮我批准', role: 'menuitemradio' }, { mode: 'full', label: '完全控制', role: 'menuitemradio' },
     ]);
     await capture('permissions-menu.png');

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-ui-style="glass">
+<html lang="zh-CN" data-ui-style="codex">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -47,6 +47,7 @@
   <link rel="stylesheet" href="./mobile-remote.css">
   <link rel="stylesheet" href="./pet-overlay.css">
   <link rel="stylesheet" href="./pet-dialog.css">
+  <link rel="stylesheet" href="./workspace-actions.css">
   <script src="./syntax-highlight.js" defer></script>
   <script src="./editor-highlight.js" defer></script>
   <script src="./code-completion.js" defer></script>
@@ -93,6 +94,7 @@
   <script src="./menu.js" defer></script>
   <script src="./dropdown-motion.js" defer></script>
   <script src="./round-navigator.js" defer></script>
+  <script src="./workspace-actions.js" defer></script>
 </head>
 <body>
   <div id="app-background" class="app-background" aria-hidden="true"></div>
@@ -120,10 +122,22 @@
 
     <div class="workspace-layout">
       <aside class="sidebar">
+        <nav class="workspace-shortcuts" aria-label="会话快捷操作">
+          <button id="workspace-new-chat" type="button" title="新对话 (Ctrl+N)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-6M10 14l1-4 8-8 3 3-8 8-4 1ZM17 4l3 3"/></svg>新对话
+          </button>
+          <button id="workspace-search" type="button" aria-haspopup="dialog" aria-controls="workspace-palette" aria-keyshortcuts="Control+k Control+Shift+p" title="搜索会话和命令 (Ctrl+K)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>搜索<kbd>Ctrl K</kbd>
+          </button>
+        </nav>
         <div class="sidebar-heading"><span>资源管理器</span><div class="explorer-actions"><button id="new-file" class="icon-button small" type="button" title="新建文件" aria-label="新建文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H5v18h14V9l-6-6Z M13 3v6h6 M12 12v6 M9 15h6"/></svg></button><button id="new-folder" class="icon-button small" type="button" title="新建文件夹" aria-label="新建文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 3h9v11H3V6Z M13 11v6 M10 14h6"/></svg></button></div></div>
         <section id="files-panel" class="sidebar-panel">
           <div class="project-title"><strong id="project-name">未选择项目</strong><button id="undo-change" class="icon-button small" title="撤销上次文件修改（当前启动期间）" aria-label="撤销上次文件修改" disabled>↶</button><button id="refresh-files" class="icon-button small" title="刷新文件树" aria-label="刷新文件树">↻</button></div>
           <div id="file-tree" class="file-tree" role="tree" aria-label="项目文件" tabindex="0"><div class="sidebar-empty"><p>未打开项目</p><button id="open-workspace-sidebar" class="button">选择文件夹</button></div></div>
+        </section>
+        <section id="workspace-recents" class="workspace-recents" aria-label="最近对话" hidden>
+          <button id="workspace-all-chats" type="button" title="查找当前项目的对话">最近对话 <span aria-hidden="true">›</span></button>
+          <div id="workspace-recent-list"></div>
         </section>
         <section id="usage-stats-button" class="usage-stats" role="button" tabindex="0" aria-label="打开 Token 用量与活动统计">
           <div class="usage-heading"><span>Token 用量</span><span id="usage-updated" title="仅累计本应用 API 回报的用量">ⓘ</span></div>
@@ -142,22 +156,34 @@
         <form id="find-bar" class="find-bar" hidden><label for="find-input" class="sr-only">查找当前窗口文字</label><input id="find-input" type="search" placeholder="在当前窗口查找…" autocomplete="off"><span id="find-result" role="status"></span><button id="find-previous" class="icon-button small" type="button" title="上一个匹配" aria-label="上一个匹配">↑</button><button id="find-next" class="icon-button small" type="submit" title="下一个匹配" aria-label="下一个匹配">↓</button><button id="find-close" class="icon-button small" type="button" title="关闭查找" aria-label="关闭查找">×</button></form>
         <div id="message-scroll" class="message-scroll">
           <section id="welcome" class="welcome">
-            <div class="welcome-mark" aria-hidden="true"><img src="./cortex-logo.png" alt="" width="48" height="48"></div>
-            <p class="welcome-eyebrow">CORTEX WORKSPACE</p>
-            <h2>探索未至之境</h2>
+            <div class="welcome-mark" aria-hidden="true"><img src="./cortex-logo.png" alt="" width="40" height="40"></div>
+            <h2 id="welcome-title">打开一个项目</h2>
+            <div id="welcome-start" class="welcome-actions">
+              <button type="button" data-workspace-action="open-project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17V5h7l3 3h7v4M3 19l3-7h16l-3 7H3Z"/></svg>打开文件夹</button>
+              <button type="button" data-workspace-action="create-project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>新建项目</button>
+              <button type="button" data-workspace-action="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>模型设置</button>
+            </div>
+            <div id="welcome-project" class="welcome-actions" hidden>
+              <button type="button" data-prompt="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6q-5-3-10-1v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14"/></svg>了解项目</button>
+              <button type="button" data-prompt="review"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6"/></svg>检查改动</button>
+              <button type="button" data-prompt="tests"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8M10 3v6l-6 10a1 1 0 0 0 1 2h14a1 1 0 0 0 1-2L14 9V3M8 14h8"/></svg>补充测试</button>
+            </div>
           </section>
           <div id="messages" class="messages" aria-live="polite" aria-relevant="additions text"></div>
         </div>
         <div class="composer-area">
+          <button id="jump-latest" type="button" title="回到最新消息" aria-label="回到最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M5 13l7 7 7-7"/></svg></button>
           <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span><button id="dismiss-notice" class="icon-button small" aria-label="关闭提示">×</button></div>
           <section id="pending-prompts" class="pending-prompts" aria-label="待发送内容" hidden><div id="pending-pause-controls" class="pending-heading" hidden><span id="pending-paused" role="status">已暂停</span><button id="resume-pending" class="button" type="button" hidden>继续发送</button></div><div id="pending-items" class="pending-items"></div></section>
           <section id="composer-approval" class="composer-approval" aria-label="待批准的操作" aria-live="polite" hidden></section>
           <div id="approval-live-controls" class="approval-live-controls" aria-label="运行中的模型和权限" hidden></div>
           <form id="task-form" class="composer">
+            <div id="composer-commands" role="listbox" aria-label="快捷命令" hidden></div>
+            <button id="compact-next-badge" class="compact-next-badge" type="button" title="取消下次压缩" hidden>下次发送前压缩 <span aria-hidden="true">×</span></button>
             <label for="task-input" class="sr-only">输入编程任务</label>
             <div id="attachment-drafts" class="attachment-drafts" aria-label="待发送图片" hidden></div>
             <input id="attachment-input" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
-            <div class="prompt-completion-input-wrap"><textarea id="task-input" placeholder="描述需要完成的任务…" rows="2" spellcheck="false"></textarea><div id="prompt-completion-ghost" class="prompt-completion-ghost" aria-hidden="true" hidden></div></div>
+            <div class="prompt-completion-input-wrap"><textarea id="task-input" placeholder="描述任务，输入 / 查看命令" rows="2" spellcheck="false" aria-controls="composer-commands" aria-autocomplete="list"></textarea><div id="prompt-completion-ghost" class="prompt-completion-ghost" aria-hidden="true" hidden></div></div>
             <div class="composer-toolbar"><div class="composer-context"><button id="attach-images" class="attach-images" type="button" title="添加图片（PNG / JPEG / WebP，最多 4 张，每张 2 MiB）；也可粘贴截图" aria-label="添加照片或截图"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13l6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9 M6 15l8-8"/></svg></button><div id="composer-model-control" class="composer-model-control">
               <button id="model-reasoning-trigger" class="model-reasoning-pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="reasoning-popup"><span id="composer-model-name">选择模型</span><span class="pill-separator">·</span><span id="composer-reasoning-label">默认</span></button>
               <section id="reasoning-popup" class="reasoning-popup" role="dialog" aria-label="模型与推理强度" hidden>
@@ -195,6 +221,11 @@
                   <div id="context-composition-meter" class="context-composition-meter" role="progressbar" aria-label="上下文使用量" aria-valuemin="0" aria-valuemax="100" aria-valuetext="暂无上下文用量" data-known="false"><span id="context-segment-system" class="context-segment context-system" aria-hidden="true"></span><span id="context-segment-tools" class="context-segment context-tools" aria-hidden="true"></span><span id="context-segment-messages" class="context-segment context-messages" aria-hidden="true"></span></div>
                   <ul class="context-category-list"><li><span class="context-category-dot context-system" aria-hidden="true"></span><span>系统提示词</span><strong id="context-system-tokens">—</strong></li><li><span class="context-category-dot context-tools" aria-hidden="true"></span><span>工具定义</span><strong id="context-tools-tokens">—</strong></li><li><span class="context-category-dot context-messages" aria-hidden="true"></span><span>对话消息</span><strong id="context-messages-tokens">—</strong></li></ul>
                   <p id="context-usage-source" class="context-usage-source" hidden></p>
+                  <div class="context-policy">
+                    <div><strong>自动压缩</strong><span id="context-policy-label"></span></div>
+                    <p id="context-policy-detail"></p>
+                    <button id="compact-next" type="button" aria-pressed="false" aria-describedby="context-policy-detail" hidden>下次发送前压缩</button>
+                  </div>
                   <div class="context-capacity-divider"></div>
                   <label for="context-trigger-input">模型容量（Token）</label>
                   <input id="context-trigger-input" type="number" inputmode="numeric" min="1000" max="16000000" step="1" placeholder="模型未提供，可手动填写" aria-describedby="context-trigger-error">
@@ -227,12 +258,12 @@
     <section class="ui-styles-settings" aria-labelledby="ui-styles-title">
       <h3 id="ui-styles-title">界面风格</h3>
       <div id="ui-style-options" class="ui-style-options" role="group" aria-labelledby="ui-styles-title">
-        <button class="ui-style-option" data-ui-style="glass" type="button" aria-pressed="true"><span class="ui-style-swatch style-swatch-glass" aria-hidden="true"><span></span><span></span><span></span></span><strong>玻璃风</strong><small>通透磨砂</small></button>
+        <button class="ui-style-option" data-ui-style="glass" type="button" aria-pressed="false"><span class="ui-style-swatch style-swatch-glass" aria-hidden="true"><span></span><span></span><span></span></span><strong>玻璃风</strong><small>通透磨砂</small></button>
         <button class="ui-style-option" data-ui-style="black" type="button" aria-pressed="false"><span class="ui-style-swatch style-swatch-black" aria-hidden="true"><span></span><span></span><span></span></span><strong>纯黑</strong><small>简洁深色</small></button>
         <button class="ui-style-option" data-ui-style="white" type="button" aria-pressed="false"><span class="ui-style-swatch style-swatch-white" aria-hidden="true"><span></span><span></span><span></span></span><strong>纯白</strong><small>明亮清晰</small></button>
         <button class="ui-style-option" data-ui-style="industrial" type="button" aria-pressed="false"><span class="ui-style-swatch style-swatch-industrial" aria-hidden="true"><span></span><span></span><span></span></span><strong>工业风</strong><small>石墨硬边</small></button>
         <button class="ui-style-option" data-ui-style="deepseek" type="button" aria-pressed="false"><span class="ui-style-swatch style-swatch-deepseek" aria-hidden="true"><span></span><span></span><span></span></span><strong>DeepSeek 风</strong><small>炭灰静蓝</small></button>
-        <button class="ui-style-option" data-ui-style="codex" type="button" aria-pressed="false"><span class="ui-style-swatch style-swatch-codex" aria-hidden="true"><span></span><span></span><span></span></span><strong>Codex 风</strong><small>中性柔和</small></button>
+        <button class="ui-style-option" data-ui-style="codex" type="button" aria-pressed="true"><span class="ui-style-swatch style-swatch-codex" aria-hidden="true"><span></span><span></span><span></span></span><strong>Codex 风</strong><small>中性柔和</small></button>
       </div>
     </section>
     <section class="selection-color-settings" aria-labelledby="selection-color-title">
@@ -363,5 +394,14 @@
   <dialog id="editor-unsaved-dialog" class="editor-unsaved-dialog"><div class="dialog-header"><h2>保存文件更改？</h2></div><p id="editor-unsaved-message"></p><p class="unsaved-hint">放弃后，尚未保存的编辑将丢失。</p><div class="unsaved-actions"><button id="editor-unsaved-cancel" class="button" type="button">取消</button><button id="editor-unsaved-discard" class="button" type="button">放弃更改</button><button id="editor-unsaved-save" class="button solid" type="button">保存</button></div></dialog>
   <dialog id="image-preview-dialog" class="image-preview-dialog"><div class="dialog-header"><h2 id="image-preview-title">图片预览</h2><div class="image-preview-actions"><button id="image-preview-zoom-out" type="button" title="缩小">−</button><span id="image-preview-zoom-value">100%</span><button id="image-preview-zoom-in" type="button" title="放大">＋</button><button id="image-preview-open" type="button">打开</button><button id="image-preview-save" type="button">下载</button><button id="image-preview-side" type="button">在侧面板中打开</button><button id="image-preview-close" class="icon-button" type="button" aria-label="关闭图片预览">×</button></div></div><div class="image-preview-body"><img id="image-preview-content" alt="图片预览"><canvas id="image-preview-canvas" hidden aria-label="图片编辑画布"></canvas></div><div class="image-preview-tools" aria-label="图片编辑"><button type="button" data-image-tool="draw">标注</button><button type="button" data-image-tool="comment">添加评论</button><button type="button" data-image-tool="background">移除背景</button><button type="button" data-image-tool="erase">擦除</button><button type="button" data-image-tool="resize">调整大小</button><button type="button" data-image-tool="undo">撤销</button><span id="image-preview-status" role="status"></span></div><form id="image-preview-comment" class="image-preview-inline" hidden><label>评论文字 <input id="image-preview-comment-text" maxlength="200" required></label><button type="submit">确认后点击图片放置</button><button type="button" data-image-cancel>取消</button></form><form id="image-preview-resize" class="image-preview-inline" hidden><label>宽 <input id="image-preview-width" type="number" min="1" max="8192" required></label><label>高 <input id="image-preview-height" type="number" min="1" max="8192" required></label><button type="submit">应用</button><button type="button" data-image-cancel>取消</button></form></dialog>
   <dialog id="pending-edit-dialog" class="pending-edit-dialog" aria-labelledby="pending-edit-title"><form id="pending-edit-form"><div class="dialog-header"><h2 id="pending-edit-title">编辑提示词</h2><button id="pending-edit-close" class="icon-button" type="button" aria-label="关闭编辑">×</button></div><label for="pending-edit-input" class="sr-only">提示词内容</label><textarea id="pending-edit-input" rows="8" maxlength="40000"></textarea><p id="pending-edit-error" class="form-error" role="alert"></p><div class="dialog-footer"><button id="pending-edit-cancel" class="button" type="button">取消</button><button id="pending-edit-save" class="button solid" type="submit">保存</button></div></form></dialog>
+  <dialog id="workspace-palette" aria-label="搜索会话和命令">
+    <div class="palette-input">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input id="workspace-query" type="text" role="combobox" aria-label="搜索当前项目的会话和命令" aria-autocomplete="list" aria-controls="workspace-results" aria-expanded="true" autocomplete="off" spellcheck="false" autofocus placeholder="搜索会话和命令…">
+      <button id="palette-close" type="button" aria-label="关闭搜索">Esc</button>
+    </div>
+    <div id="workspace-results" role="listbox" aria-label="搜索结果"></div>
+    <p id="workspace-empty" role="status" hidden>没有匹配的会话或命令</p>
+  </dialog>
 </body>
 </html>

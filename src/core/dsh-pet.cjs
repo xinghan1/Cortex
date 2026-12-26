@@ -10,7 +10,7 @@ const BUILTIN = Object.freeze({
   idle: ['待机呼吸休闲'], clicks: ['点击回应-开心跃动'], drag: ['被鼠标拖拽悬空反馈'], turn: ['东张西望'], actions: ['写代码'],
   thinking: ['工作状态-思考冒泡'], working: ['工作状态-忙碌点按'], result: ['工作状态-清点归档'], waiting: ['工作状态-原地踱步张望'], success: ['工作状态-雀跃庆祝'], error: ['工作状态-垂头叹气冒汗'],
 });
-const defaults = () => ({ enabled: true, size: 220, x: 1, y: 1, workStatus: true, followCursor: true, packId: 'dsh-pet' });
+const defaults = () => ({ enabled: false, size: 220, x: 1, y: 1, workStatus: true, followCursor: true, packId: 'dsh-pet' });
 const fail = (message = '宠物素材包无效，请选择 dsh-pet 的 JSON 或 JSONC 配置及配套 WebM 动画。', code = 'PET_INVALID_PACK') => Object.assign(new Error(message), { code });
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const validName = value => typeof value === 'string' && value.length > 0 && value.length <= 120 && !/[\\/<>:"|?*\p{Cc}\p{Cf}]/u.test(value) && value !== '.' && value !== '..' && !/[. ]$/u.test(value);

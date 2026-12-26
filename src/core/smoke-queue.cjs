@@ -5,6 +5,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const { BrowserWindow, dialog } = require('electron');
+const { replyToCompletion } = require('./smoke-model-helpers.cjs');
 
 module.exports = async function smokeQueue({ win, output, dataDir, readState }) {
   const js = async (code, target = win) => {
@@ -48,6 +49,7 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
       }
       const body = JSON.parse(raw);
       assert.equal(body.model, 'smoke-queue-model');
+      if (replyToCompletion(response, body)) return;
       const latestUser = (body.input || []).filter(item => item.role === 'user').at(-1);
       const text = textOf(latestUser?.content);
       const name = Object.keys(markers).find(key => text.includes(markers[key]));
@@ -55,7 +57,12 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
       if(name==='STEERING')assert.equal(text,editedSteering,'Steering must send the edited pending text');
       const record = { name, body, response, released: false, aborted: false };
       records.push(record);
-      // A held response proves queue/steer changes do not abort the current request.
+      // Queuing leaves the response alone. Promoting a queued item to steering
+      // should interrupt it, retain visible partial text locally and restart.
+      if (name === 'STEER_START') {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.write('data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: '本机测试回复：STEER_START' }) + '\n\n');
+      }
       response.once('close', () => { if (!record.released && !response.writableFinished) record.aborted = true; });
     } catch (error) {
       problems.push(error.message);
@@ -76,6 +83,8 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
   const log = () => js('window.__aiCodeQueueSmoke.events');
   const resetLog = () => js('window.__aiCodeQueueSmoke.events.length = 0');
   const sourceEvents = events => events.filter(event => event.type === 'user-message');
+  const skippedCompactions = events => events.filter(event => event.type === 'context-compaction-end'
+    && event.compactionReason === 'manual' && event.status === 'skipped');
   const submitComposer = text => js(`(()=>{
     const input=document.getElementById('task-input');
     if(input.disabled)throw new Error('Composer input disabled');
@@ -129,7 +138,7 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
     assert.equal((await state()).activeTask.kind, 'agent');
     await submitComposer(prompts.FIFO_ONE);
     const firstQueued = await until('composer queued item', async () => (await state()).promptQueue.items.find(item => item.text === prompts.FIFO_ONE));
-    const secondQueued = await call('submitPrompt', { text: prompts.FIFO_TWO, mode: 'queue' });
+    const secondQueued = await call('submitPrompt', { text: prompts.FIFO_TWO, mode: 'queue', compactBeforeSend: true });
     const removed = await call('submitPrompt', { text: prompts.REMOVED, mode: 'queue' });
     assert.equal(firstQueued.mode, 'queue');
     assert.equal(secondQueued.disposition, 'queued');
@@ -143,6 +152,8 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
     });
     assert.deepEqual(waiting.promptQueue.items.map(item => item.id), [firstQueued.id, secondQueued.id]);
     assert.deepEqual(waiting.promptQueue.items.map(item => item.mode), ['queue', 'queue']);
+    assert.deepEqual(waiting.promptQueue.items.map(item => !!item.compactBeforeSend), [false, true]);
+    assert.equal(await js("document.querySelectorAll('.pending-prompt .pending-compact-label').length"), 1);
     assert.equal(waiting.promptQueue.paused, false);
     assert.equal(waiting.activeTask.demo, false);
     assert.equal(waiting.usageStats.day.requests, beforeFIFO.requests, 'Pending/removed prompts were charged before any response');
@@ -174,6 +185,7 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
 
     release(first);
     const one = await requestFor('FIFO_ONE');
+    assert.equal(skippedCompactions(await log()).length, 0, 'A later queued option cannot affect an earlier prompt');
     assertAbsent(one.body, 'FIFO_TWO');
     assertAbsent(one.body, 'REMOVED');
     release(one);
@@ -181,6 +193,7 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
     assertAbsent(two.body, 'REMOVED');
     release(two);
     const afterFIFO = await completed(3);
+    assert.equal(skippedCompactions(await log()).length, 1, 'Short queued history should skip the summary once without billing');
     assert.deepEqual(records.map(record => record.name), ['FIFO_START', 'FIFO_ONE', 'FIFO_TWO']);
     assert.deepEqual(sourceEvents(await log()).map(event => [event.id, event.source]), [[direct.id, 'direct'], [firstQueued.id, 'queue'], [secondQueued.id, 'queue']]);
     assert.equal(afterFIFO.usageStats.day.requests - beforeFIFO.requests, 3);
@@ -190,13 +203,13 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
       assertAbsent(await fs.readFile(path.join(dataDir, 'sessions', file), 'utf8'), 'REMOVED', 'Removed prompt was persisted');
     }
 
-    // Promotion to steering joins the next model request in the same run, without aborting in-flight work.
+    // Steering interrupts a pending request and stays in the same run.
     await call('newSession');
     await resetLog();
     const steerStart = await call('submitPrompt', { text: prompts.STEER_START, mode: 'queue' });
     assert.equal(steerStart.disposition, 'started');
     const steerFirst = await requestFor('STEER_START');
-    const steering = await call('submitPrompt', { text: prompts.STEERING, mode: 'queue' });
+    const steering = await call('submitPrompt', { text: prompts.STEERING, mode: 'queue', compactBeforeSend: true });
     assert.equal(steering.disposition, 'queued');
     const beforeEdit=(await state()).promptQueue.items.find(item=>item.id===steering.id);
     const steeringCard='.pending-prompt[data-prompt-id='+JSON.stringify(steering.id)+']';
@@ -205,19 +218,18 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
     await nativeClick(steeringCard+' .pending-edit');await typeEditor(editedSteering);await nativeClick('#pending-edit-save');
     await until('edited pending prompt saved',async()=>{const item=(await state()).promptQueue.items.find(item=>item.id===steering.id);return item?.text===editedSteering&&await js(`!$('pending-edit-dialog').open`);});
     const afterEdit=(await state()).promptQueue.items.find(item=>item.id===steering.id);
+    assert.equal(afterEdit.compactBeforeSend, true, 'Editing a queued prompt must keep its compression option');
     assert.equal(afterEdit.id,beforeEdit.id);assert.equal(afterEdit.mode,beforeEdit.mode);assert.deepEqual(afterEdit.attachments,beforeEdit.attachments);
     await until('steer action rendered', () => js(`!!document.querySelector('.pending-prompt[data-prompt-id=${JSON.stringify(steering.id)}] .pending-steer')`));
     await nativeClick(steeringCard+' .pending-steer');
-    await until('queued item promoted to steering', async () => (await state()).promptQueue.items.some(item => item.id === steering.id && item.mode === 'steer'));
-    assert.equal(steerFirst.aborted, false);
+    await until('steering interrupts the pending request', () => steerFirst.aborted);
     assertAbsent(steerFirst.body, 'STEERING');
-    assert.equal(sourceEvents(await log()).length, 1, 'Steering entered context before the safe model boundary');
     await capture('steering.png');
-    release(steerFirst);
     const steerNext = await requestFor('STEERING');
     assert.ok(JSON.stringify(steerNext.body).includes(markers.STEER_START));
-    assert.ok(JSON.stringify(steerNext.body).includes('本机测试回复：STEER_START'), 'Follow-up lost completed assistant response');
+    assert.ok(!JSON.stringify(steerNext.body).includes('本机测试回复：STEER_START'), 'Partial text must stay local');
     const duringSteering = await log();
+    assert.equal(skippedCompactions(duringSteering).length, 1, 'Promotion to steering must consume the option once');
     assert.equal(duringSteering.filter(event => event.type === 'run-start').length, 1);
     assert.equal(duringSteering.filter(event => event.type === 'run-end').length, 0, 'Steering was deferred to a separate run');
     assert.deepEqual(sourceEvents(duringSteering).map(event => [event.id, event.source]), [[steerStart.id, 'direct'], [steering.id, 'steering']]);
@@ -230,7 +242,7 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
     };
     release(steerNext);
     await completed(1);
-    await assertSteeringPlacement('live steering belongs between completed progress and final response');
+    await assertSteeringPlacement('live steering belongs between interrupted progress and final response');
     await js(`loadSession(${JSON.stringify(steerSessionId)})`);await until('steering history restored',async()=>(await state()).sessionId===steerSessionId&&await js(`sessionId===${JSON.stringify(steerSessionId)}`));
     await assertSteeringPlacement('history keeps one steering message in the same sequence');
 
@@ -270,7 +282,7 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
     }
     assert.deepEqual(records.map(record => record.name), ['FIFO_START', 'FIFO_ONE', 'FIFO_TWO', 'STEER_START', 'STEERING', 'STOP_START', 'STOP_WAIT', 'FAIL_START', 'FAIL_WAIT']);
     assert.deepEqual(problems, []);
-    return { status: 'completed', realApi: false, requests: records.length, fifo: true, composerSubmission: true, composerQueue: true, composerQueueAndSteerControlsRemoved: true, cardSteering: true, nativeRemoveViaCard: true, pendingEditCancelAndSave:true,editedTextReachesSteeringModel:true,consumedEditRejected:true,steeringProgressOrderLiveAndHistory:true,pendingExcludedFromContext: true, removedNotSavedOrCharged: true, composerUsableWhileRunning: true, steeringSameRun: true, steeringDidNotAbort: true, pausedOn: pauseChecks, nativeExplicitResume: true, independentWindow: true, screenshots: ['queue.png', 'steering.png'] };
+    return { status: 'completed', realApi: false, requests: records.length, fifo: true, composerSubmission: true, composerQueue: true, composerQueueAndSteerControlsRemoved: true, cardSteering: true, nativeRemoveViaCard: true, pendingEditCancelAndSave:true,editedTextReachesSteeringModel:true,consumedEditRejected:true,steeringProgressOrderLiveAndHistory:true,pendingExcludedFromContext: true, removedNotSavedOrCharged: true, composerUsableWhileRunning: true, steeringSameRun: true, steeringInterruptedRequest: true, pausedOn: pauseChecks, nativeExplicitResume: true, independentWindow: true, screenshots: ['queue.png', 'steering.png'] };
   } catch (error) {
     const observed = readState ? await readState().catch(() => null) : !win.isDestroyed() ? await state().catch(() => null) : null;
     const renderer=!win.isDestroyed()?await js(`({dialog:$('pending-edit-dialog').open,input:$('pending-edit-input').value,editing:pendingPromptEdit,saving:pendingPromptEditSaving,saveDisabled:$('pending-edit-save').disabled,error:$('pending-edit-error').textContent,active:document.activeElement?.id})`).catch(()=>null):null;

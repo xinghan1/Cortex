@@ -90,10 +90,18 @@ module.exports = async function smokeAppearance({ win, output, dataDir }) {
     }
   };
   const key = (code, modifiers = []) => {
+    win.webContents.focus();
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: code, modifiers });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: code, modifiers });
   };
   const click = async selector => {
+    await until('visible native target ' + selector, () => js(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)});
+      if (!node || node.disabled || !node.getClientRects().length) return false;
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      const r = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })()`));
     const point = await js(`(() => {
       const node = document.querySelector(${JSON.stringify(selector)});
       if (!node || node.disabled || !node.getClientRects().length) throw new Error('Appearance control unavailable: ' + ${JSON.stringify(selector)});
@@ -235,12 +243,13 @@ module.exports = async function smokeAppearance({ win, output, dataDir }) {
     await fs.writeFile(invalidFixture, 'An invalid PNG fixture, never an executable.\n');
     await js('window.synoraAppearance.ready');
     await call('resetBackground');
-    await call('setAppearance', { panelFrost:70, panelTransparency:30 });
+    await call('setAppearance', { uiStyle:'glass', panelFrost:70, panelTransparency:30 });
     const defaults = await call('getAppearance');
     assert.equal(defaults.backgroundImage, null); assert.equal(defaults.backgroundName, ''); assert.equal(defaults.backgroundTransparency, 28);
     assert.equal(defaults.panelFrost,70);assert.equal(defaults.panelTransparency,30);
     await call('openProject', { path: project });
     win.setSize(1440, 1000);
+    win.setOpacity(0); win.showInactive(); win.webContents.focus();
     await until('fixture file tree', () => js("!!document.querySelector('.file-row[data-path=\"theme.css\"]')"));
     await click('.file-row[data-path="theme.css"]');
     await until('right editor and viewport', () => js("!document.getElementById('preview-panel').hidden&&!document.getElementById('file-preview').hidden&&document.getElementById('file-content').value.includes('--glass')&&innerWidth>=1438&&innerHeight>=900"));
@@ -441,7 +450,8 @@ module.exports = async function smokeAppearance({ win, output, dataDir }) {
     await fixtureMessages();
     await geometry(true); await capture('appearance-restored-desktop.png');
     win.setSize(980, 740);
-    await until('compact viewport settled', () => js('innerWidth>=978&&innerWidth<=982'));
+    await until('compact viewport settled', () => js('Math.abs(innerWidth - 980) <= 4'));
+    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
     await menu('appearance-settings');
     await until('compact modal open', () => js("document.getElementById('appearance-dialog').open"));
     const compactView = await geometry(false);

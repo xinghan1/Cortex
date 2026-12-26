@@ -29,7 +29,7 @@ async function fixture(initial = state(), options = {}) {
   const ids = ['session-context-control', 'session-context-trigger', 'context-settings-popup', 'context-trigger-input',
     'context-trigger-error', 'context-settings-close', 'context-trigger-save', 'context-trigger-reset', 'context-capacity-source',
     'context-capacity-detail', 'context-usage-label', 'context-usage-tokens', 'context-composition-meter', 'context-usage-source',
-    'context-system-tokens', 'context-tools-tokens', 'context-messages-tokens',
+    'context-system-tokens', 'context-tools-tokens', 'context-messages-tokens', 'context-policy-label', 'context-policy-detail',
     'context-segment-system', 'context-segment-tools', 'context-segment-messages'];
   const nodes = Object.fromEntries(ids.map(id => [id, new Node(id)]));
   nodes['context-settings-popup'].hidden = true;
@@ -65,6 +65,18 @@ test('unknown model capacity is blank and sources follow the directory without i
   assert.equal(h.nodes['context-trigger-input'].value, '128000');
   assert.equal(h.nodes['context-trigger-input'].max, '128000');
   assert.equal(h.nodes['context-capacity-source'].textContent, '');
+});
+
+test('compression shows the active model guard and clearly marks before and after estimates', async () => {
+  const h = await fixture();
+  assert.match(h.nodes['context-policy-label'].textContent, /45,000/);
+  h.update(state({ capacityTokens: 128000, compressionTriggerTokens: 102400 }));
+  assert.equal(h.nodes['context-policy-label'].textContent, '80% · 102,400 Token');
+  h.api.updateMetrics({ lastCompaction: { count: 3, before: 120000, after: 55500 } });
+  assert.match(h.nodes['context-policy-detail'].textContent, /已压缩 3 次，上次 ~120K → ~55.5K Token/);
+  h.update(state({ capacityTokens: 64000, scope: 'next-model' }));
+  assert.match(h.nodes['context-policy-label'].textContent, /51,200/);
+  assert.doesNotMatch(h.nodes['context-policy-detail'].textContent, /120K/);
 });
 
 test('manual saves bind the model scope, lock duplicate actions, and reset clears only the manual capacity', async () => {

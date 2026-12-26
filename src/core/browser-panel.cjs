@@ -106,6 +106,7 @@ class BrowserPanel {
     this.previewServer = null;
     this.visible = false;
     this.overlayHidden = false;
+    this.remoteControlled = false;
     this.requestedBounds = { x: 0, y: 44, width: 0, height: 0 };
     this.error = null;
     this.generation = 0;
@@ -155,7 +156,7 @@ class BrowserPanel {
     this.window.contentView.addChildView(this.view);
     const contents = this.view.webContents;
     installBrowserContextMenu({ contents, window: this.window, Menu,
-      isCurrent: () => this.view?.webContents === contents && this.isForeground() && this.visible && !this.overlayHidden,
+      isCurrent: () => this.view?.webContents === contents && this.isForeground() && this.visible && !this.overlayHidden && !this.remoteControlled,
       getPageVersion: () => this.generation,
     });
     contents.setWindowOpenHandler(() => { this.error = '弹出窗口已阻止，请在地址栏打开需要的链接。'; this.publish(); return { action: 'deny' }; });
@@ -190,6 +191,9 @@ class BrowserPanel {
     this.applyLayout(); this.publish(); return this.state();
   }
   hideForOverlay(hidden) { return this.setLayout({ overlayHidden: Boolean(hidden) }); }
+  // A native context menu can outlive the page that opened it. Suspend its
+  // actions while the agent is operating the page, including during approval.
+  setRemoteControl(active) { this.remoteControlled = active === true; }
   async target(input) {
     if (!input || (typeof input.url === 'string') === (typeof input.path === 'string')) throw new Error('请指定一个网页链接或项目 HTML 路径。');
     if (typeof input.url === 'string') return validateBrowserURL(input.url);

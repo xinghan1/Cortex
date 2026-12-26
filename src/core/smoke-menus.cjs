@@ -4,6 +4,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const { BrowserWindow, dialog, shell } = require('electron');
+const { replyToCompletion } = require('./smoke-model-helpers.cjs');
 module.exports = async function smokeMenus({ win, output, dataDir }) {
   const js = code => win.webContents.executeJavaScript(code);
   const wait = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -13,6 +14,12 @@ module.exports = async function smokeMenus({ win, output, dataDir }) {
   const links=[],help=[];
   let other,server;
   try {
+    if (!(await js('window.aiCodeCommands.getState().hasWorkspace'))) {
+      const project = path.join(dataDir, 'project');
+      await fs.mkdir(project, { recursive: true });
+      await js('openRecentProject({path:' + JSON.stringify(project) + '})');
+    }
+    if (win.webContents.isOffscreen()) { win.setOpacity(0); win.showInactive(); win.webContents.focus(); }
     shell.openExternal=async url=>{links.push(url);};
     shell.openPath=async value=>{help.push(value);return '';};
     dialog.showMessageBox=async (...args)=>{help.push(args.at(-1));return {response:0};};
@@ -70,7 +77,7 @@ module.exports = async function smokeMenus({ win, output, dataDir }) {
     const found=await js(`(async()=>{
       const seen=[];
       const result=new Promise((resolve,reject)=>{const timer=setTimeout(()=>{off();reject(new Error('Find timed out: '+JSON.stringify(seen)));},4000);const off=window.forge.onEvent(event=>{if(event.type==='find-result'){seen.push(event);if(event.matches>0){clearTimeout(timer);off();resolve(event);}}});});
-      const input=document.getElementById('find-input');input.value='探索未至之境';input.dispatchEvent(new Event('input',{bubbles:true}));return await result;
+      const input=document.getElementById('find-input');input.value=document.getElementById('welcome-title').textContent;input.dispatchEvent(new Event('input',{bubbles:true}));return await result;
     })()`);
     await js(`document.getElementById('find-close').click()`);
     if(!found.matches) throw new Error('Find did not locate visible app text');
@@ -108,7 +115,8 @@ module.exports = async function smokeMenus({ win, output, dataDir }) {
     // A temporary model call must count usage without ever saving its content.
     const marker='TEMPORARY_MENU_'+randomUUID();
     server=http.createServer(async(request,response)=>{
-      for await(const _chunk of request) { /* Consume the local fixture body. */ }
+      let raw='';for await(const chunk of request) raw+=chunk;
+      if(raw && replyToCompletion(response, JSON.parse(raw))) return;
       response.writeHead(200,{'Content-Type':'application/json'});
       response.end(JSON.stringify({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:marker}]}],usage:{input_tokens:3,output_tokens:2}}));
     });
@@ -126,7 +134,11 @@ module.exports = async function smokeMenus({ win, output, dataDir }) {
     if(!temporary.temporary||temporary.usageStats.day.totalTokens-initialUsage!==5) throw new Error('Temporary usage or mode incorrect');
     const sessionFiles=await fs.readdir(path.join(dataDir,'sessions'));
     for(const file of sessionFiles.filter(name=>name.endsWith('.json'))) if((await fs.readFile(path.join(dataDir,'sessions',file),'utf8')).includes(marker)) throw new Error('Temporary content was written to history');
-    await click('file','new-chat');await wait(60);
+    await click('file','new-chat');
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (await js("!appState.temporary && appState.sessionId === sessionId && !contextBusy()")) break;
+      await wait(25);
+    }
     if((await js('window.forge.getState()')).temporary) throw new Error('Normal chat did not exit temporary mode');
     const terminal=await js(`(async()=>{
       const done=new Promise((resolve,reject)=>{const timer=setTimeout(()=>{off();reject(new Error('Terminal timed out'));},10000);const off=window.forge.onEvent(event=>{if(event.type==='approval-request')queueMicrotask(()=>{const entry=approvals.get(event.id),slot=document.getElementById('composer-approval');if(!entry||!slot.contains(entry.card)||slot.hidden||!document.getElementById('task-form').hidden){clearTimeout(timer);off();reject(new Error('Terminal decision is missing from the composer'));return;}entry.accept?.click();});if(event.type==='terminal-end'){clearTimeout(timer);off();resolve(event);}});});
