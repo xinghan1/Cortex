@@ -153,9 +153,11 @@ await fs.writeFile(patchTarget, patchedSource);
 if (JSON.parse(await fs.readFile(path.join(source, 'apps', 'zcode-cli', 'package.json'), 'utf8')).version !== version) throw new Error('ZCode CLI 版本不匹配。');
 const filters = ['@zcode/cli...', '@zcode/node-repl-host...', '@zcode/android-emulator-plugin...', '@zcode/ios-simulator-plugin...',
   '@zcode/browser-use-plugin...', '@zcode/documents-plugin...', '@zcode/pdf-plugin...', '@zcode/presentations-plugin...', '@zcode/spreadsheets-plugin...'];
-// All native optional packages are supplied by the immutable pnpm lock. Root
-// lifecycle scripts (Husky/desktop installers) are intentionally not invoked.
-command(node, [pnpm, ...filters.flatMap(filter => ['--filter', filter]), 'install', '--frozen-lockfile', '--ignore-scripts', '--prod=false']);
+// pnpm 10 changes the process directory while applying dependency patches.
+// Serialize that stage so hoisted links cannot land inside a patched package.
+// Keep downloads and the subsequent workspace build parallel.
+command(node, [pnpm, ...filters.flatMap(filter => ['--filter', filter]), 'install',
+  '--frozen-lockfile', '--ignore-scripts', '--prod=false', '--child-concurrency=1']);
 command(node, [pnpm, '-r', ...filters.flatMap(filter => ['--filter', filter]), 'build']);
 command(node, ['node_modules/typescript/bin/tsc', '-b', 'packages/shared/tsconfig.json']);
 const cli = path.join(source, 'apps', 'zcode-cli', 'packages', 'cli');
