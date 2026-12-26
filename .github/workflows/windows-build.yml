@@ -38,6 +38,12 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Prepare Gemini CLI
+        run: npm run prepare:gemini
+
+      - name: Prepare ZCode agent
+        run: npm run prepare:zcode
+
       - name: Build Windows portable app
         run: npm run build
 

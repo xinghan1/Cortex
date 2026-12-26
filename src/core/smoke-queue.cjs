@@ -85,6 +85,14 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
   const sourceEvents = events => events.filter(event => event.type === 'user-message');
   const skippedCompactions = events => events.filter(event => event.type === 'context-compaction-end'
     && event.compactionReason === 'manual' && event.status === 'skipped');
+  // The automatic Tab suggestion may reach the ledger on either side of
+  // run-end. Count the actual coding requests in this fresh fixture session.
+  const assertTaskUsage = async (sessionId, expected) => {
+    const ledger = JSON.parse(await fs.readFile(path.join(dataDir, 'usage.json'), 'utf8'));
+    const tasks = ledger.records.filter(record => record.sessionId === sessionId && record.purpose !== 'prompt-completion');
+    assert.deepEqual(tasks.map(record => [record.status, record.reported]), expected);
+    assert.equal(new Set(tasks.map(record => record.id)).size, expected.length);
+  };
   const submitComposer = text => js(`(()=>{
     const input=document.getElementById('task-input');
     if(input.disabled)throw new Error('Composer input disabled');
@@ -196,7 +204,7 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
     assert.equal(skippedCompactions(await log()).length, 1, 'Short queued history should skip the summary once without billing');
     assert.deepEqual(records.map(record => record.name), ['FIFO_START', 'FIFO_ONE', 'FIFO_TWO']);
     assert.deepEqual(sourceEvents(await log()).map(event => [event.id, event.source]), [[direct.id, 'direct'], [firstQueued.id, 'queue'], [secondQueued.id, 'queue']]);
-    assert.equal(afterFIFO.usageStats.day.requests - beforeFIFO.requests, 3);
+    await assertTaskUsage(afterFIFO.sessionId, [['completed', true], ['completed', true], ['completed', true]]);
     assert.equal(afterFIFO.usageStats.day.totalTokens - beforeFIFO.totalTokens, 15);
     assertAbsent(await call('getCurrentSession'), 'REMOVED');
     for (const file of (await fs.readdir(path.join(dataDir, 'sessions'))).filter(name => name.endsWith('.json'))) {
@@ -241,7 +249,8 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
       assert.equal(placement.users,1,label);assert.ok(placement.inside&&placement.sameRun&&placement.before&&placement.after,label+': '+JSON.stringify(placement));assert.equal(placement.text,editedSteering);
     };
     release(steerNext);
-    await completed(1);
+    const afterSteering = await completed(1);
+    await assertTaskUsage(afterSteering.sessionId, [['stopped', false], ['completed', true]]);
     await assertSteeringPlacement('live steering belongs between interrupted progress and final response');
     await js(`loadSession(${JSON.stringify(steerSessionId)})`);await until('steering history restored',async()=>(await state()).sessionId===steerSessionId&&await js(`sessionId===${JSON.stringify(steerSessionId)}`));
     await assertSteeringPlacement('history keeps one steering message in the same sequence');
@@ -274,9 +283,8 @@ module.exports = async function smokeQueue({ win, output, dataDir, readState }) 
       release(resumed);
       const after = await completed(2);
       assert.equal(after.promptQueue.paused, false);
-      assert.equal(after.usageStats.day.requests - before.requests, 2);
+      await assertTaskUsage(after.sessionId, [[prefix === 'STOP' ? 'stopped' : 'failed', false], ['completed', true]]);
       assert.equal(after.usageStats.day.totalTokens - before.totalTokens, 5);
-      assert.equal(after.usageStats.day.unreportedRequests - before.unreportedRequests, 1);
       assert.deepEqual(sourceEvents(await log()).map(event => event.source), ['direct', 'queue']);
       pauseChecks.push(prefix.toLowerCase());
     }
